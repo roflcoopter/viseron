@@ -21,7 +21,6 @@ from viseron.components.storage import TIER_CATEGORIES, Storage
 from viseron.components.storage.config import RecorderTier, Tier
 from viseron.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
-    CONFIG_PATH,
     CONFIG_RECORDER,
     LATEST_SNAPSHOT_FILENAME,
     TIER_CATEGORY_RECORDER,
@@ -892,7 +891,7 @@ def _two_tiers(
 
 def _tier_file(tier_handler: TierHandler, filename: str) -> str:
     return os.path.join(
-        tier_handler.tier[CONFIG_PATH],
+        tier_handler.tier.path,
         tier_handler._category,
         tier_handler._subcategory,
         "test",
@@ -920,7 +919,7 @@ def _start_move(
         src_handler._subcategory,
         src,
         dst,
-        dst_handler.tier[CONFIG_PATH],
+        dst_handler.tier.path,
         logging.getLogger(__name__),
     )
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -1148,7 +1147,7 @@ def test_failed_move_does_not_hand_over_row(
         TIER_SUBCATEGORY_SEGMENTS,
         src,
         dst,
-        tier1.tier[CONFIG_PATH],
+        tier1.tier.path,
         logging.getLogger(__name__),
     )
     callback = db_storage.tier_check_worker_send_command.call_args.kwargs["callback"]
@@ -1373,7 +1372,7 @@ def test_snapshot_references_untouched_on_move_failure(
         subcategory,
         src,
         dst,
-        tier1.tier[CONFIG_PATH],
+        tier1.tier.path,
         logging.getLogger(__name__),
     )
     assert _snapshot_paths(db_storage, model) == [src]
