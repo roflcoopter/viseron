@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 import voluptuous as vol
+from pydantic import BaseModel
 from scripts.gen_docs.model_docs import convert_model
 
 from viseron.domains.motion_detector import CAMERA_SCHEMA, CAMERA_SCHEMA_SCANNER
@@ -248,20 +249,26 @@ def test_external_camera_is_rejected(config: dict[str, Any]) -> None:
         validate_config(MotionDetectorExternalCameraConfig, config)
 
 
+def _docs_by_name(model: type[BaseModel]) -> dict[str, dict[str, Any]]:
+    """Index convert_model() entries by option name, including deprecated ones."""
+    return {
+        (
+            entry["name"]["name"] if isinstance(entry["name"], dict) else entry["name"]
+        ): entry
+        for entry in convert_model(model)
+    }
+
+
 def test_models_convert_for_docs() -> None:
     """Pydantic models convert cleanly for documentation generation."""
-    scanner_docs = {
-        entry["name"]: entry
-        for entry in convert_model(MotionDetectorScannerCameraConfig)
-    }
+    scanner_docs = _docs_by_name(MotionDetectorScannerCameraConfig)
+    assert scanner_docs["trigger_recorder"]["deprecated"] is True
     assert scanner_docs["fps"]["valueMin"] == 0
     assert scanner_docs["area"]["valueMin"] == 0.0
     assert scanner_docs["area"]["valueMax"] == 1.0
 
-    external_docs = {
-        entry["name"]: entry
-        for entry in convert_model(MotionDetectorExternalCameraConfig)
-    }
+    external_docs = _docs_by_name(MotionDetectorExternalCameraConfig)
+    assert external_docs["trigger_recorder"]["deprecated"] is True
     assert external_docs["max_motion_duration"]["valueMin"] == 0
 
 

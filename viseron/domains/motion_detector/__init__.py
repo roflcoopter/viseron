@@ -491,7 +491,7 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
         """Perform motion detection."""
 
     @property
-    def fps(self) -> float:
+    def fps(self):
         """Return motion detector fps."""
         if isinstance(self._camera_config, MotionDetectorScannerCameraConfig):
             return self._camera_config.fps
