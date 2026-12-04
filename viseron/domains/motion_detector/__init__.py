@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import voluptuous as vol
+from pydantic import BaseModel
 from sqlalchemy import insert, update
 
 from viseron.components.nvr.const import EVENT_SCAN_FRAMES, MOTION_DETECTOR
@@ -25,6 +26,14 @@ from viseron.domains.camera.const import (
 )
 from viseron.domains.camera.events import EventCameraEventData
 from viseron.domains.motion_detector.binary_sensor import MotionDetectionBinarySensor
+from viseron.domains.motion_detector.config import (
+    MotionDetectorCameraConfig,
+    MotionDetectorConfig,
+    MotionDetectorExternalCameraConfig,
+    MotionDetectorExternalConfig,
+    MotionDetectorScannerCameraConfig,
+    MotionDetectorScannerConfig,
+)
 from viseron.domains.motion_detector.const import (
     CONFIG_AREA,
     CONFIG_CAMERAS,
@@ -163,12 +172,22 @@ class AbstractMotionDetector(AbstractDomain):
         self,
         vis: Viseron,
         component: str,
-        config: dict[Any, Any],
+        config: (
+            dict[Any, Any]
+            | MotionDetectorConfig
+            | MotionDetectorScannerConfig
+            | MotionDetectorExternalConfig
+        ),
         camera_identifier: str,
     ) -> None:
         self._vis = vis
         self._config = config
         self._camera_identifier = camera_identifier
+        self._camera_config: dict[Any, Any] | MotionDetectorCameraConfig = (
+            config.cameras[camera_identifier]
+            if isinstance(config, BaseModel)
+            else config[CONFIG_CAMERAS][camera_identifier]
+        )
         self._storage = vis.data[STORAGE_COMPONENT]
 
         self._camera: AbstractCamera = vis.get_registered_domain(
@@ -191,33 +210,31 @@ class AbstractMotionDetector(AbstractDomain):
         self._vis.register_domain(DOMAIN, self._camera_identifier, self)
 
     @property
-    def trigger_event_recording(self):
+    def trigger_event_recording(self) -> bool:
         """Return if detected motion should start recorder."""
-        if (
-            CONFIG_TRIGGER_RECORDER
-            in self._config[CONFIG_CAMERAS][self._camera.identifier]
-        ):
-            return self._config[CONFIG_CAMERAS][self._camera.identifier][
-                CONFIG_TRIGGER_RECORDER
-            ]
+        if isinstance(self._camera_config, MotionDetectorCameraConfig):
+            if CONFIG_TRIGGER_RECORDER in self._camera_config.model_fields_set:
+                return self._camera_config.__dict__[CONFIG_TRIGGER_RECORDER]
+            return self._camera_config.trigger_event_recording
 
-        return self._config[CONFIG_CAMERAS][self._camera.identifier][
-            CONFIG_TRIGGER_EVENT_RECORDING
-        ]
+        if CONFIG_TRIGGER_RECORDER in self._camera_config:
+            return self._camera_config[CONFIG_TRIGGER_RECORDER]
+
+        return self._camera_config[CONFIG_TRIGGER_EVENT_RECORDING]
 
     @property
-    def recorder_keepalive(self):
+    def recorder_keepalive(self) -> bool:
         """Return if motion should keep a recording going."""
-        return self._config[CONFIG_CAMERAS][self._camera.identifier][
-            CONFIG_RECORDER_KEEPALIVE
-        ]
+        if isinstance(self._camera_config, MotionDetectorCameraConfig):
+            return self._camera_config.recorder_keepalive
+        return self._camera_config[CONFIG_RECORDER_KEEPALIVE]
 
     @property
-    def max_recorder_keepalive(self):
+    def max_recorder_keepalive(self) -> int:
         """Return max seconds that motion is allowed to keep a recording going."""
-        return self._config[CONFIG_CAMERAS][self._camera.identifier][
-            CONFIG_MAX_RECORDER_KEEPALIVE
-        ]
+        if isinstance(self._camera_config, MotionDetectorCameraConfig):
+            return self._camera_config.max_recorder_keepalive
+        return self._camera_config[CONFIG_MAX_RECORDER_KEEPALIVE]
 
     @property
     def motion_detected(self):
@@ -355,7 +372,12 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
     """Abstract motion detector that works by scanning frames."""
 
     def __init__(
-        self, vis: Viseron, component, config, camera_identifier, color_format="gray"
+        self,
+        vis: Viseron,
+        component: str,
+        config: dict[Any, Any] | MotionDetectorScannerConfig,
+        camera_identifier: str,
+        color_format: str = "gray",
     ) -> None:
         super().__init__(vis, component, config, camera_identifier)
 
@@ -363,17 +385,23 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
             self, f"_get_decoded_frame_{color_format}"
         )
 
-        self._resolution = (
-            config[CONFIG_CAMERAS][camera_identifier][CONFIG_WIDTH],
-            config[CONFIG_CAMERAS][camera_identifier][CONFIG_HEIGHT],
-        )
+        if isinstance(self._camera_config, MotionDetectorScannerCameraConfig):
+            self._resolution = (
+                self._camera_config.width,
+                self._camera_config.height,
+            )
+            mask_config = [mask.model_dump() for mask in self._camera_config.mask]
+        else:
+            self._resolution = (
+                self._camera_config[CONFIG_WIDTH],
+                self._camera_config[CONFIG_HEIGHT],
+            )
+            mask_config = self._camera_config[CONFIG_MASK]
 
         self._mask = None
-        if config[CONFIG_CAMERAS][camera_identifier][CONFIG_MASK]:
+        if mask_config:
             self._logger.debug("Creating mask")
-            self._mask = generate_mask(
-                config[CONFIG_CAMERAS][camera_identifier][CONFIG_MASK]
-            )
+            self._mask = generate_mask(mask_config)
             self._mask_image = generate_mask_image(self._mask, self._camera.resolution)
 
         self._kill_received = False
@@ -417,10 +445,7 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
         """Filter motion."""
         self._logger.debug("Max motion area: %s", contours.max_area)
         self._motion_detected_setter(
-            bool(
-                contours.max_area
-                > self._config[CONFIG_CAMERAS][self._camera.identifier][CONFIG_AREA]
-            ),
+            bool(contours.max_area > self.area),
             shared_frame,
             contours,
         )
@@ -468,7 +493,9 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
     @property
     def fps(self):
         """Return motion detector fps."""
-        return self._config[CONFIG_CAMERAS][self._camera.identifier][CONFIG_FPS]
+        if isinstance(self._camera_config, MotionDetectorScannerCameraConfig):
+            return self._camera_config.fps
+        return self._camera_config[CONFIG_FPS]
 
     @property
     def mask(self):
@@ -476,9 +503,11 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
         return self._mask
 
     @property
-    def area(self):
+    def area(self) -> float:
         """Return motion detector area."""
-        return self._config[CONFIG_CAMERAS][self._camera.identifier][CONFIG_AREA]
+        if isinstance(self._camera_config, MotionDetectorScannerCameraConfig):
+            return self._camera_config.area
+        return self._camera_config[CONFIG_AREA]
 
     def handle_stop_scan(self, event_data: Event[EventScanFrames]) -> None:
         """Handle event when stopping frame scans."""
@@ -528,13 +557,15 @@ class AbstractMotionDetectorExternal(AbstractMotionDetector):
         self,
         vis: Viseron,
         component: str,
-        config: dict[Any, Any],
+        config: dict[Any, Any] | MotionDetectorExternalConfig,
         camera_identifier: str,
     ) -> None:
         super().__init__(vis, component, config, camera_identifier)
-        self._max_motion_duration: int = config[CONFIG_CAMERAS][camera_identifier][
-            CONFIG_MAX_MOTION_DURATION
-        ]
+        self._max_motion_duration: int = (
+            self._camera_config.max_motion_duration
+            if isinstance(self._camera_config, MotionDetectorExternalCameraConfig)
+            else self._camera_config[CONFIG_MAX_MOTION_DURATION]
+        )
         self._safety_timer: threading.Timer | None = None
         self._timer_lock = threading.Lock()
         self._listeners: list[Callable] = []
