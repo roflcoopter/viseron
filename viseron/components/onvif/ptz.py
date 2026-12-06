@@ -572,7 +572,8 @@ class PTZ:
         try:
             # Get and store starting position
             status = await self.get_status()
-            if status is None or status.Position is None:
+            # The operation decorator returns False when the ONVIF call fails
+            if not status or status.Position is None:
                 LOGGER.warning("Cannot determine starting position")
                 initial_pan = 0.0
                 initial_tilt = 0.0
@@ -642,6 +643,12 @@ class PTZ:
             return
 
         status = await self.get_status()
+        # The operation decorator returns False when the ONVIF call fails
+        if not status or status.Position is None:
+            LOGGER.warning(
+                f"Could not get PTZ status for camera {self._camera.identifier}"
+            )
+            return
         cur_pan = status.Position.PanTilt.x
         cur_tilt = status.Position.PanTilt.y
         LOGGER.debug(
