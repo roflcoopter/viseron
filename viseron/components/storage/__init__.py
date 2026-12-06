@@ -550,11 +550,14 @@ class Storage:
                 camera,
                 domain,
             )
+        # Each domain is allowed its own number of tiers, so a tier does not
+        # necessarily hold a handler for the requested domain
         return [
             get_snapshots_path(tier_handler[domain.value].tier, camera, domain)
             for tier_handler in self._camera_tier_handlers[camera.identifier][
                 TIER_CATEGORY_SNAPSHOTS
             ]
+            if domain.value in tier_handler
         ]
 
     @overload
@@ -626,6 +629,9 @@ class Storage:
         """Search for file by swapping its tier prefix for each succeeding tier."""
         prev_tier_handler = None
         for tier_handler in self._camera_tier_handlers[camera_identifier][category]:
+            # A subcategory with fewer tiers than the others is not in every tier
+            if subcategory not in tier_handler:
+                continue
             if tier_handler[subcategory].tier.path in path:
                 prev_tier_handler = tier_handler
                 continue
