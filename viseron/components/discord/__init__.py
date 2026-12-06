@@ -7,6 +7,7 @@ import logging
 import os
 from threading import Lock
 from typing import TYPE_CHECKING
+from urllib.parse import urlsplit
 
 import aiofiles.os
 import requests
@@ -18,6 +19,7 @@ from viseron.helpers.notifications import (
     register_notification_cameras,
     unregister_notification_cameras,
 )
+from viseron.helpers.logs import SensitiveInformationFilterTracker
 from viseron.watchdog.thread_watchdog import RestartableThread
 
 from .config import DiscordCameraConfig, DiscordConfig, DiscordRoot
@@ -63,6 +65,18 @@ class DiscordNotifier:
         self._vis = vis
         self._config = config
         self._webhook_url = config.webhook_url
+        self._sensitive_string_tracker = SensitiveInformationFilterTracker()
+        for webhook_url in (
+            config.webhook_url,
+            *(camera.webhook_url for camera in config.cameras.values()),
+        ):
+            if webhook_url is None:
+                continue
+            # Errors from requests show the full URL or only its path, and the path
+            # holds the webhook token, so redacting the path covers both
+            path = urlsplit(webhook_url.get_secret_value()).path
+            if path.strip("/"):
+                self._sensitive_string_tracker.add_sensitive_string(path)
         self._loop = asyncio.new_event_loop()
         self._stop_event = asyncio.Event()
         self._active_recordings: dict[int, Recording] = {}
@@ -399,4 +413,5 @@ class DiscordNotifier:
         self._stop_event.set()
         self._thread.stop()
         self._thread.join()
+        self._sensitive_string_tracker.clear_sensitive_strings()
         LOGGER.debug("DiscordNotifier stopped")

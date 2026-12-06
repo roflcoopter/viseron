@@ -20,6 +20,7 @@ from viseron.domains.camera.recorder import EventRecorderData, Recording
 from viseron.domains.object_detector.detected_object import DetectedObject
 from viseron.events import Event
 from viseron.helpers.config_validation import validate_config
+from viseron.helpers.logs import SensitiveInformationFilter
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -232,6 +233,26 @@ class TestInitEventRegistration:
             name="DiscordNotifierThread", daemon=True, target=notifier.run_async
         )
         thread.return_value.start.assert_called_once()
+
+    def test_webhook_url_paths_are_redacted_from_logs(self, set_up: SetUp):
+        """The path of each webhook URL, which holds its token, is redacted."""
+        notifier = set_up(
+            webhook_url="https://discord.example.com/api/webhooks/1/global-token",
+            cameras={
+                CAMERA_ID: {
+                    "webhook_url": (
+                        "https://discord.example.com/api/webhooks/2/camera-token"
+                    )
+                }
+            },
+        )
+        paths = {"/api/webhooks/1/global-token", "/api/webhooks/2/camera-token"}
+
+        assert paths <= SensitiveInformationFilter.sensitive_strings
+
+        notifier.stop()
+
+        assert not paths & SensitiveInformationFilter.sensitive_strings
 
 
 class TestRecorderStartEvent:
