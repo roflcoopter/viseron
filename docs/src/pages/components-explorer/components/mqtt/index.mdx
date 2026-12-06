@@ -31,6 +31,12 @@ mqtt:
 
 <ComponentConfiguration config={config} />
 
+## Broker packet size limits
+
+Viseron can publish JPEG images and other large MQTT payloads. If the broker's maximum packet size is too small, the client may be disconnected and the broker log may report `oversize packet`.
+
+Mosquitto 2.1 and later default [`max_packet_size`](https://mosquitto.org/man/mosquitto-conf-5.html) to 2,000,000 bytes; earlier versions had no default limit. If you encounter oversized-packet disconnects, increase this setting in your Mosquitto configuration to a value large enough for your largest image payload plus MQTT overhead. The required size depends on image resolution and quality, so there is no single recommended value.
+
 ## Motion detection trigger
 
 The MQTT component can be used as a motion detector by using the following configuration:
