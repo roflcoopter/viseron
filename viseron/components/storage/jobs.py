@@ -178,28 +178,31 @@ class BaseCleanupJob(ABC):
                 return
             self.running = True
 
-        process_config = CleanupJobConfig(
-            name=self.name,
-            paths=self._get_paths(),
-            ignored_files=frozenset(self._storage.ignored_files),
-            sensitive_strings=tuple(SensitiveInformationFilter.sensitive_strings),
-            log_level=logging.getLogger().level,
-        )
-        process = RestartableProcess(
-            name=self.name,
-            target=run_cleanup_job,
-            args=(type(self), process_config, self.kill_event),
-            daemon=True,
-            register=False,
-            context=CHILD_PROCESS_START_METHOD,
-            child_logger_names=(LOGGER.name,),
-        )
-        process.start()
-        process.join()
-        process.stop()
-
-        with self.run_lock:
-            self.running = False
+        try:
+            process_config = CleanupJobConfig(
+                name=self.name,
+                paths=self._get_paths(),
+                ignored_files=frozenset(self._storage.ignored_files),
+                sensitive_strings=tuple(SensitiveInformationFilter.sensitive_strings),
+                log_level=logging.getLogger().level,
+            )
+            process = RestartableProcess(
+                name=self.name,
+                target=run_cleanup_job,
+                args=(type(self), process_config, self.kill_event),
+                daemon=True,
+                register=False,
+                context=CHILD_PROCESS_START_METHOD,
+                child_logger_names=(LOGGER.name,),
+            )
+            process.start()
+            process.join()
+            process.stop()
+        finally:
+            # Clear the flag whatever happens: a run that raises before the child
+            # process is started would otherwise keep the job from ever running again
+            with self.run_lock:
+                self.running = False
 
 
 class BaseTableCleanupJob(BaseCleanupJob):
