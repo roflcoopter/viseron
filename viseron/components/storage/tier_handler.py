@@ -1126,7 +1126,12 @@ def handle_file(
     force_delete: bool = False,
 ) -> None:
     """Move file if there is a succeeding tier, else delete the file."""
-    if path in storage.camera_requested_files_count[camera_identifier].filenames:
+    # TieredFileHandler registers the basename of the file a client requested,
+    # while path is the location the file has in its current tier
+    if (
+        os.path.basename(path)
+        in storage.camera_requested_files_count[camera_identifier].filenames
+    ):
         logger.debug("File %s is recently requested, skipping", path)
         return
 
