@@ -4,21 +4,14 @@ from __future__ import annotations
 
 import logging
 import multiprocessing as mp
-import os
 import time
 from queue import Empty
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING
 
 import cv2
 import voluptuous as vol
 
-from viseron.const import ENV_CUDA_SUPPORTED, ENV_VAAPI_SUPPORTED
 from viseron.domains.camera import AbstractCamera, EventFrameBytesData
-from viseron.domains.camera.config import (
-    BASE_CONFIG_SCHEMA as BASE_CAMERA_CONFIG_SCHEMA,
-    DEFAULT_RECORDER,
-    RECORDER_SCHEMA as BASE_RECORDER_SCHEMA,
-)
 from viseron.domains.camera.shared_frames import SharedFrame
 from viseron.exceptions import DomainNotReady, FFprobeError, FFprobeTimeout
 from viseron.helpers import escape_string, utcnow
@@ -27,115 +20,15 @@ from viseron.helpers.child_process_context import (
     get_child_process_context,
 )
 from viseron.helpers.logs import SensitiveInformationFilter
-from viseron.helpers.validators import (
-    UNDEFINED,
-    CameraIdentifier,
-    CoerceNoneToDict,
-    Deprecated,
-    Maybe,
-)
 from viseron.watchdog.process_watchdog import RestartableProcess
 from viseron.watchdog.thread_watchdog import RestartableThread
 
+from .config import CameraConfig, FFmpegCameras
 from .const import (
     COMPONENT,
-    CONFIG_AUDIO_CODEC,
-    CONFIG_CODEC,
-    CONFIG_FFMPEG_LOGLEVEL,
-    CONFIG_FFMPEG_RECOVERABLE_ERRORS,
-    CONFIG_FFPROBE_LOGLEVEL,
-    CONFIG_FPS,
-    CONFIG_FRAME_TIMEOUT,
-    CONFIG_GLOBAL_ARGS,
-    CONFIG_HEIGHT,
-    CONFIG_HOST,
-    CONFIG_HWACCEL_ARGS,
-    CONFIG_INPUT_ARGS,
-    CONFIG_PASSWORD,
-    CONFIG_PATH,
-    CONFIG_PIX_FMT,
-    CONFIG_PORT,
-    CONFIG_PROTOCOL,
-    CONFIG_RAW_COMMAND,
-    CONFIG_RECORD_ONLY,
-    CONFIG_RECORDER,
-    CONFIG_RECORDER_AUDIO_CODEC,
-    CONFIG_RECORDER_AUDIO_FILTERS,
-    CONFIG_RECORDER_CODEC,
-    CONFIG_RECORDER_HWACCEL_ARGS,
-    CONFIG_RECORDER_OUPTUT_ARGS,
-    CONFIG_RECORDER_VIDEO_FILTERS,
-    CONFIG_RTSP_TRANSPORT,
-    CONFIG_SEGMENTS_FOLDER,
-    CONFIG_STREAM_FORMAT,
-    CONFIG_SUBSTREAM,
-    CONFIG_USERNAME,
-    CONFIG_VIDEO_FILTERS,
-    CONFIG_WIDTH,
-    DEFAULT_AUDIO_CODEC,
-    DEFAULT_CODEC,
-    DEFAULT_FFMPEG_LOGLEVEL,
     DEFAULT_FFMPEG_RECOVERABLE_ERRORS,
-    DEFAULT_FFPROBE_LOGLEVEL,
-    DEFAULT_FPS,
     DEFAULT_FRAME_TIMEOUT,
-    DEFAULT_GLOBAL_ARGS,
-    DEFAULT_HEIGHT,
-    DEFAULT_HWACCEL_ARGS,
-    DEFAULT_INPUT_ARGS,
-    DEFAULT_PASSWORD,
-    DEFAULT_PIX_FMT,
-    DEFAULT_PROTOCOL,
-    DEFAULT_RAW_COMMAND,
-    DEFAULT_RECORD_ONLY,
-    DEFAULT_RECORDER_AUDIO_CODEC,
-    DEFAULT_RECORDER_AUDIO_FILTERS,
-    DEFAULT_RECORDER_HWACCEL_ARGS,
-    DEFAULT_RECORDER_OUTPUT_ARGS,
-    DEFAULT_RECORDER_VIDEO_FILTERS,
-    DEFAULT_RTSP_TRANSPORT,
-    DEFAULT_STREAM_FORMAT,
-    DEFAULT_SUBSTREAM,
-    DEFAULT_USERNAME,
-    DEFAULT_VIDEO_FILTERS,
-    DEFAULT_WIDTH,
-    DESC_AUDIO_CODEC,
-    DESC_CODEC,
-    DESC_FFMPEG_LOGLEVEL,
-    DESC_FFMPEG_RECOVERABLE_ERRORS,
-    DESC_FFPROBE_LOGLEVEL,
-    DESC_FPS,
-    DESC_FRAME_TIMEOUT,
-    DESC_GLOBAL_ARGS,
-    DESC_HEIGHT,
-    DESC_HOST,
-    DESC_HWACCEL_ARGS,
-    DESC_INPUT_ARGS,
-    DESC_PASSWORD,
-    DESC_PATH,
-    DESC_PIX_FMT,
-    DESC_PORT,
-    DESC_PROTOCOL,
-    DESC_RAW_COMMAND,
-    DESC_RECORD_ONLY,
-    DESC_RECORDER,
-    DESC_RECORDER_AUDIO_CODEC,
-    DESC_RECORDER_AUDIO_FILTERS,
-    DESC_RECORDER_CODEC,
-    DESC_RECORDER_FFMPEG_LOGLEVEL,
-    DESC_RECORDER_HWACCEL_ARGS,
-    DESC_RECORDER_OUTPUT_ARGS,
-    DESC_RECORDER_VIDEO_FILTERS,
-    DESC_RTSP_TRANSPORT,
-    DESC_SEGMENTS_FOLDER,
-    DESC_STREAM_FORMAT,
-    DESC_SUBSTREAM,
-    DESC_USERNAME,
-    DESC_VIDEO_FILTERS,
-    DESC_WIDTH,
     FFMPEG_LOGLEVELS,
-    HWACCEL_VAAPI,
-    STREAM_FORMAT_MAP,
 )
 from .frame_reader import (
     FrameReaderConfig,
@@ -152,176 +45,21 @@ if TYPE_CHECKING:
     from viseron.domains.object_detector.detected_object import DetectedObject
 
 
-def get_default_hwaccel_args() -> list[str]:
-    """Return hardware acceleration args for FFmpeg."""
-    # Dont enable VA-API if CUDA is available
-    if (
-        os.getenv(ENV_VAAPI_SUPPORTED) == "true"
-        and os.getenv(ENV_CUDA_SUPPORTED) != "true"
-    ):
-        return HWACCEL_VAAPI
-    return DEFAULT_HWACCEL_ARGS
-
-
-STREAM_SCEHMA_DICT = {
-    vol.Required(CONFIG_PATH, description=DESC_PATH): vol.All(str, vol.Length(min=1)),
-    vol.Required(CONFIG_PORT, description=DESC_PORT): vol.All(int, vol.Range(min=1)),
-    vol.Optional(
-        CONFIG_STREAM_FORMAT,
-        default=DEFAULT_STREAM_FORMAT,
-        description=DESC_STREAM_FORMAT,
-    ): vol.In(STREAM_FORMAT_MAP.keys()),
-    vol.Optional(
-        CONFIG_PROTOCOL, default=DEFAULT_PROTOCOL, description=DESC_PROTOCOL
-    ): Maybe(vol.Any("rtsp", "rtsps", "rtmp", "http", "https")),
-    vol.Optional(CONFIG_WIDTH, default=DEFAULT_WIDTH, description=DESC_WIDTH): Maybe(
-        int
-    ),
-    vol.Optional(CONFIG_HEIGHT, default=DEFAULT_HEIGHT, description=DESC_HEIGHT): Maybe(
-        int
-    ),
-    vol.Optional(CONFIG_FPS, default=DEFAULT_FPS, description=DESC_FPS): Maybe(
-        vol.All(int, vol.Range(min=1))
-    ),
-    vol.Optional(
-        CONFIG_INPUT_ARGS, default=DEFAULT_INPUT_ARGS, description=DESC_INPUT_ARGS
-    ): Maybe(list),
-    vol.Optional(
-        CONFIG_HWACCEL_ARGS,
-        default=get_default_hwaccel_args(),
-        description=DESC_HWACCEL_ARGS,
-    ): Maybe(list),
-    vol.Optional(CONFIG_CODEC, default=DEFAULT_CODEC, description=DESC_CODEC): str,
-    vol.Optional(
-        CONFIG_AUDIO_CODEC, default=DEFAULT_AUDIO_CODEC, description=DESC_AUDIO_CODEC
-    ): Maybe(str),
-    vol.Optional(
-        CONFIG_RTSP_TRANSPORT,
-        default=DEFAULT_RTSP_TRANSPORT,
-        description=DESC_RTSP_TRANSPORT,
-    ): vol.Any("tcp", "udp", "udp_multicast", "http"),
-    vol.Optional(
-        CONFIG_VIDEO_FILTERS,
-        default=DEFAULT_VIDEO_FILTERS,
-        description=DESC_VIDEO_FILTERS,
-    ): list,
-    vol.Optional(
-        CONFIG_PIX_FMT, default=DEFAULT_PIX_FMT, description=DESC_PIX_FMT
-    ): vol.Any("nv12", "yuv420p"),
-    vol.Optional(
-        CONFIG_FRAME_TIMEOUT,
-        default=DEFAULT_FRAME_TIMEOUT,
-        description=DESC_FRAME_TIMEOUT,
-    ): vol.All(int, vol.Range(1, 60)),
-    vol.Optional(
-        CONFIG_RAW_COMMAND,
-        default=DEFAULT_RAW_COMMAND,
-        description=DESC_RAW_COMMAND,
-    ): Maybe(str),
-}
-
+# The GStreamer camera validates its loglevels with this until it is ported
 FFMPEG_LOGLEVEL_SCEHMA = vol.Schema(vol.In(FFMPEG_LOGLEVELS.keys()))
 
-RECORDER_SCHEMA = BASE_RECORDER_SCHEMA.extend(
-    {
-        vol.Optional(
-            CONFIG_RECORDER_HWACCEL_ARGS,
-            default=DEFAULT_RECORDER_HWACCEL_ARGS,
-            description=DESC_RECORDER_HWACCEL_ARGS,
-        ): [str],
-        vol.Optional(
-            CONFIG_RECORDER_CODEC,
-            default=UNDEFINED,
-            description=DESC_RECORDER_CODEC,
-        ): Maybe(str),
-        vol.Optional(
-            CONFIG_RECORDER_AUDIO_CODEC,
-            default=DEFAULT_RECORDER_AUDIO_CODEC,
-            description=DESC_RECORDER_AUDIO_CODEC,
-        ): Maybe(str),
-        vol.Optional(
-            CONFIG_RECORDER_VIDEO_FILTERS,
-            default=DEFAULT_RECORDER_VIDEO_FILTERS,
-            description=DESC_RECORDER_VIDEO_FILTERS,
-        ): [str],
-        vol.Optional(
-            CONFIG_RECORDER_AUDIO_FILTERS,
-            default=DEFAULT_RECORDER_AUDIO_FILTERS,
-            description=DESC_RECORDER_AUDIO_FILTERS,
-        ): [str],
-        vol.Optional(
-            CONFIG_RECORDER_OUPTUT_ARGS,
-            default=DEFAULT_RECORDER_OUTPUT_ARGS,
-            description=DESC_RECORDER_OUTPUT_ARGS,
-        ): [str],
-        Deprecated(
-            CONFIG_SEGMENTS_FOLDER,
-            description=DESC_SEGMENTS_FOLDER,
-        ): str,
-        vol.Optional(
-            CONFIG_FFMPEG_LOGLEVEL,
-            default=DEFAULT_FFMPEG_LOGLEVEL,
-            description=DESC_RECORDER_FFMPEG_LOGLEVEL,
-        ): FFMPEG_LOGLEVEL_SCEHMA,
-    }
-)
-
-_camera_schema_with_stream = BASE_CAMERA_CONFIG_SCHEMA.extend(STREAM_SCEHMA_DICT)
-
-CAMERA_SCHEMA = _camera_schema_with_stream.extend(
-    {
-        vol.Required(CONFIG_HOST, description=DESC_HOST): str,
-        vol.Optional(
-            CONFIG_USERNAME, default=DEFAULT_USERNAME, description=DESC_USERNAME
-        ): Maybe(str),
-        vol.Optional(
-            CONFIG_PASSWORD, default=DEFAULT_PASSWORD, description=DESC_PASSWORD
-        ): Maybe(str),
-        vol.Optional(
-            CONFIG_GLOBAL_ARGS,
-            default=DEFAULT_GLOBAL_ARGS,
-            description=DESC_GLOBAL_ARGS,
-        ): list,
-        vol.Optional(
-            CONFIG_SUBSTREAM, default=DEFAULT_SUBSTREAM, description=DESC_SUBSTREAM
-        ): Maybe(vol.Schema(STREAM_SCEHMA_DICT)),
-        vol.Optional(
-            CONFIG_FFMPEG_LOGLEVEL,
-            default=DEFAULT_FFMPEG_LOGLEVEL,
-            description=DESC_FFMPEG_LOGLEVEL,
-        ): FFMPEG_LOGLEVEL_SCEHMA,
-        vol.Optional(
-            CONFIG_FFMPEG_RECOVERABLE_ERRORS,
-            default=DEFAULT_FFMPEG_RECOVERABLE_ERRORS,
-            description=DESC_FFMPEG_RECOVERABLE_ERRORS,
-        ): [str],
-        vol.Optional(
-            CONFIG_FFPROBE_LOGLEVEL,
-            default=DEFAULT_FFPROBE_LOGLEVEL,
-            description=DESC_FFPROBE_LOGLEVEL,
-        ): FFMPEG_LOGLEVEL_SCEHMA,
-        vol.Optional(
-            CONFIG_RECORDER, default=DEFAULT_RECORDER, description=DESC_RECORDER
-        ): vol.All(CoerceNoneToDict(), RECORDER_SCHEMA),
-        vol.Optional(
-            CONFIG_RECORD_ONLY,
-            default=DEFAULT_RECORD_ONLY,
-            description=DESC_RECORD_ONLY,
-        ): bool,
-    }
-)
-
-CONFIG_SCHEMA = vol.Schema(
-    {
-        CameraIdentifier(): CAMERA_SCHEMA,
-    }
-)
+CONFIG_SCHEMA = FFmpegCameras
 
 
-def setup(vis: Viseron, config: dict[str, Any], identifier: str, attempt: int) -> bool:
+def setup(
+    vis: Viseron,
+    config: FFmpegCameras,
+    identifier: str,
+    attempt: int,
+) -> bool:
     """Set up the ffmpeg camera domain."""
     try:
-        Camera(vis, config[identifier], identifier, attempt)
+        Camera(vis, config.root[identifier], identifier, attempt)
     except (FFprobeError, FFprobeTimeout) as error:
         raise DomainNotReady from error
     return True
@@ -330,19 +68,20 @@ def setup(vis: Viseron, config: dict[str, Any], identifier: str, attempt: int) -
 class Camera(AbstractCamera):
     """Represents a camera which is consumed via FFmpeg."""
 
+    _config: CameraConfig
+
     def __init__(
-        self, vis: Viseron, config: dict[str, Any], identifier: str, attempt: int
+        self, vis: Viseron, config: CameraConfig, identifier: str, attempt: int
     ) -> None:
         # Add password to SensitiveInformationFilter.
         # It is done in AbstractCamera but since we are calling Stream before
         # super().__init__ we need to do it here as well.
         # For this reason we dont have to clear the SensitiveInformationFilter
         # on unload since AbstractCamera will do it in its unload method
-        if config[CONFIG_PASSWORD]:
-            SensitiveInformationFilter.add_sensitive_string(config[CONFIG_PASSWORD])
-            SensitiveInformationFilter.add_sensitive_string(
-                escape_string(config[CONFIG_PASSWORD])
-            )
+        if config.password:
+            password = config.password.get_secret_value()
+            SensitiveInformationFilter.add_sensitive_string(password)
+            SensitiveInformationFilter.add_sensitive_string(escape_string(password))
 
         self._poll_timer = utcnow().timestamp()
         self._frame_reader: RestartableProcess | None = None
@@ -389,14 +128,12 @@ class Camera(AbstractCamera):
             decoder_command=self.stream.build_command(),
             dedicated_rawvideo_fd=self.stream.use_rawvideo_fd,
             segment_command=(
-                self.stream.build_segment_command()
-                if self._config.get(CONFIG_SUBSTREAM, None)
-                else None
+                self.stream.build_segment_command() if self._config.substream else None
             ),
             frame_bytes_size=self.stream.frame_bytes_size,
-            ffmpeg_loglevel=self._config[CONFIG_FFMPEG_LOGLEVEL],
+            ffmpeg_loglevel=self._config.ffmpeg_loglevel,
             recoverable_errors=list(
-                set(self._config[CONFIG_FFMPEG_RECOVERABLE_ERRORS])
+                set(self._config.ffmpeg_recoverable_errors)
                 | set(DEFAULT_FFMPEG_RECOVERABLE_ERRORS)
             ),
             sensitive_strings=tuple(SensitiveInformationFilter.sensitive_strings),
@@ -518,7 +255,7 @@ class Camera(AbstractCamera):
         if not self.connected:
             return False
 
-        return now - self._poll_timer > self._config[CONFIG_FRAME_TIMEOUT]
+        return now - self._poll_timer > self._config.frame_timeout
 
     def calculate_output_fps(self, scanners: list[FrameIntervalCalculator]) -> None:
         """Calculate the camera output fps based on registered frame scanners.
@@ -526,7 +263,7 @@ class Camera(AbstractCamera):
         Overrides AbstractCamera.calculate_output_fps since we can't use the default
         implementation if the user has entered a raw pipeline.
         """
-        if self._config[CONFIG_RAW_COMMAND]:
+        if self._config.raw_command:
             self.output_fps = self.stream.fps
             return None
 
@@ -535,7 +272,7 @@ class Camera(AbstractCamera):
     def _start_camera(self) -> None:
         """Start capturing frames from camera."""
         self._capture_frames.set()
-        if self._config[CONFIG_RECORD_ONLY]:
+        if self._config.record_only:
             self._start_recording_only()
             return
 
@@ -564,7 +301,7 @@ class Camera(AbstractCamera):
                 self._frame_reader.join(timeout=5)
                 self._frame_reader = None
 
-        if self._config[CONFIG_RECORD_ONLY] and self._check_segment_process_thread:
+        if self._config.record_only and self._check_segment_process_thread:
             self._logger.debug("Stopping record-only process")
             self._check_segment_process_thread.stop()
             self._check_segment_process_thread.join(timeout=5)

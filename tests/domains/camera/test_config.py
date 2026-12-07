@@ -13,6 +13,7 @@ from viseron.domains.camera.config import (
     BASE_CONFIG_SCHEMA,
     RECORDING_SCHEDULE_SCHEMA,
     BaseCameraConfig,
+    StillImageConfig,
 )
 from viseron.domains.camera.const import (
     CONFIG_SCHEDULE_EVENTS,
@@ -292,6 +293,14 @@ def test_mjpeg_stream_defaults() -> None:
         "draw_zones": False,
         "rotate": 0,
         "mirror": False,
+    }
+
+
+def test_still_image_declares_the_keys_that_go_together() -> None:
+    """The docs mark username and password as given together."""
+    assert StillImageConfig.model_json_schema()["dependentRequired"] == {
+        "username": ["password"],
+        "password": ["username"],
     }
 
 

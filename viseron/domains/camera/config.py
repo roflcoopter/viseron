@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Annotated, Literal
 
 import voluptuous as vol
-from pydantic import Field, SecretStr, model_validator
+from pydantic import ConfigDict, Field, SecretStr, model_validator
 from pydantic_core import PydanticCustomError
 from typing_extensions import Self
 
@@ -445,6 +445,18 @@ BASE_CONFIG_SCHEMA = vol.Schema(
     }
 )
 
+
+def plain_password(password: str | SecretStr | None) -> str | None:
+    """Return a password as a plain string.
+
+    The camera components that are not ported yet keep their password as a string,
+    and the ported ones as a SecretStr. Remove this when all of them are ported.
+    """
+    if isinstance(password, SecretStr):
+        return password.get_secret_value()
+    return password
+
+
 MjpegStreamName = Annotated[SlugType, MapKey(description=DESC_MJPEG_STREAM)]
 
 
@@ -548,6 +560,15 @@ class RecorderConfig(ConfigModel):
 
 class StillImageConfig(ConfigModel):
     """Where the still image of a camera is fetched from."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "dependentRequired": {
+                "username": ["password"],
+                "password": ["username"],
+            }
+        }
+    )
 
     url: str | None = Field(default=DEFAULT_URL, description=DESC_URL)
     username: str | None = Field(default=DEFAULT_USERNAME, description=DESC_USERNAME)

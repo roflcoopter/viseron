@@ -148,14 +148,6 @@ class RecorderBase:
 
         self._storage = vis.data[STORAGE_COMPONENT]
 
-        schedule = config.get(CONFIG_RECORDER, {}).get(CONFIG_SCHEDULE)
-        if schedule and schedule != UNDEFINED:
-            self._logger.info(
-                "Recording schedule is configured, evaluating cron "
-                "expressions using timezone: %s",
-                resolve_timezone(schedule),
-            )
-
     def get_recordings(
         self, utc_offset: datetime.timedelta, date=None, subpath: str = ""
     ) -> dict[str, dict[int, RecordingDict]]:
@@ -233,6 +225,14 @@ class AbstractRecorder(ABC, RecorderBase):
         create_directory(self._camera.segments_folder)
         create_directory(self._camera.temp_segments_folder)
         create_directory(self._camera.thumbnails_folder)
+
+        schedule = config.get(CONFIG_RECORDER, {}).get(CONFIG_SCHEDULE)
+        if schedule and schedule != UNDEFINED:
+            self._logger.info(
+                "Recording schedule is configured, evaluating cron "
+                "expressions using timezone: %s",
+                resolve_timezone(schedule),
+            )
 
         vis.add_entity(
             component,
@@ -513,10 +513,16 @@ class FailedCameraRecorder(RecorderBase):
 
     @property
     def lookback(self) -> int:
-        """Return lookback."""
-        return self._config.get(CONFIG_RECORDER, {}).get(
-            CONFIG_LOOKBACK, DEFAULT_LOOKBACK
-        )
+        """Return lookback.
+
+        The config of a failed camera is not validated, so the key can be missing
+        or hold anything.
+        """
+        recorder = self._config.get(CONFIG_RECORDER)
+        lookback = recorder.get(CONFIG_LOOKBACK) if isinstance(recorder, dict) else None
+        if isinstance(lookback, int) and lookback >= 0:
+            return lookback
+        return DEFAULT_LOOKBACK
 
 
 def get_recordings(

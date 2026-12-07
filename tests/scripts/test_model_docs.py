@@ -6,7 +6,7 @@ import json
 from typing import Annotated, Any, Literal
 
 import pytest
-from pydantic import Field, RootModel, SecretStr
+from pydantic import ConfigDict, Field, RootModel, SecretStr
 from scripts.gen_docs.model_docs import convert_model
 
 from viseron.helpers.config_model import ComponentRoot, ConfigModel, MapKey
@@ -363,3 +363,33 @@ def test_type_that_can_not_be_documented_is_an_error(annotation: Any) -> None:
     """A type the converter does not know fails loudly instead of guessing."""
     with pytest.raises(ValueError, match="Unable to convert type"):
         _entry(annotation)
+
+
+class Login(ConfigModel):
+    """Model where two keys have to be given together."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "dependentRequired": {"user": ["password"], "password": ["user"]}
+        }
+    )
+
+    user: str | None = Field(default=None, description="User.")
+    password: str | None = Field(default=None, description="Password.")
+    host: str | None = Field(default=None, description="Host.")
+
+
+def test_keys_that_are_given_together_are_inclusive() -> None:
+    """Keys that are declared with dependentRequired are marked inclusive."""
+    entries = {entry["name"]: entry for entry in convert_model(Login)}
+
+    assert entries["user"] == {
+        "type": "string",
+        "name": "user",
+        "description": "User.",
+        "inclusive": True,
+        "default": None,
+    }
+    assert entries["password"]["inclusive"] is True
+    assert "inclusive" not in entries["host"]
+    assert entries["host"]["optional"] is True
