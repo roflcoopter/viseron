@@ -9,6 +9,7 @@ parameters:
     default: false
 
 trigger:
+  batch: true
   branches:
     include:
       - dev
@@ -19,6 +20,11 @@ trigger:
     include:
       - viseron/*
       - rootfs/*
+      - frontend/*
+      - docker/Dockerfile
+      - docker/ffmpeg_wrapper
+      - docker/ffprobe_wrapper
+      - manager.py
     exclude:
       - requirements.txt
 pr: none
@@ -28,16 +34,6 @@ pool:
 
 resources:
   pipelines:
-    - pipeline: viseronFFmpeg
-      source: "Viseron FFmpeg"
-      trigger:
-        branches:
-          - dev
-    - pipeline: viseronOpenCV
-      source: "Viseron OpenCV"
-      trigger:
-        branches:
-          - dev
     - pipeline: viseronWheels
       source: "Viseron Wheels"
       trigger:
