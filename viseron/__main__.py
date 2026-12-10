@@ -32,6 +32,11 @@ def _reload_config_safe(vis: Viseron) -> None:
 
 def main() -> int:
     """Start Viseron."""
+    if (
+        "fork" in mp.get_all_start_methods()
+        and mp.get_start_method(allow_none=True) is None
+    ):
+        mp.set_start_method("fork")
     viseron: Viseron | None = None
     shutdown_thread: threading.Thread | None = None
     reload_thread: threading.Thread | None = None
