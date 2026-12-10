@@ -10,7 +10,7 @@ from collections import deque
 from datetime import datetime
 from dataclasses import dataclass
 from functools import lru_cache
-from threading import Event, Timer
+from threading import Event, Lock, Timer
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
@@ -191,6 +191,10 @@ class AbstractCamera(AbstractDomain):
         self._notifications_paused = False
         self._notifications_paused_until: datetime | None = None
         self._notifications_resume_job: Job | None = None
+        # Pause requests run on web-server worker threads and must not
+        # interleave between cancelling the old resume job and assigning
+        # the new one, or the earlier job leaks uncancellable.
+        self._notifications_pause_lock = Lock()
         self._notifications_paused_entity = vis.add_entity(
             component,
             CameraNotificationsPausedSensor(vis, self),
@@ -296,15 +300,16 @@ class AbstractCamera(AbstractDomain):
 
     def pause_notifications(self, until: datetime | None = None) -> None:
         """Pause notifications until a point in time, or until resumed if None."""
-        self._cancel_notifications_resume_job()
-        self._notifications_paused = True
-        self._notifications_paused_until = until
-        if until is not None:
-            self._notifications_resume_job = self._vis.background_scheduler.add_job(
-                self.resume_notifications,
-                "date",
-                run_date=until,
-            )
+        with self._notifications_pause_lock:
+            self._cancel_notifications_resume_job()
+            self._notifications_paused = True
+            self._notifications_paused_until = until
+            if until is not None:
+                self._notifications_resume_job = self._vis.background_scheduler.add_job(
+                    self.resume_notifications,
+                    "date",
+                    run_date=until,
+                )
         self._logger.debug(
             "Notifications paused until %s",
             self._notifications_paused_until or "resumed",
@@ -313,9 +318,10 @@ class AbstractCamera(AbstractDomain):
 
     def resume_notifications(self) -> None:
         """Resume paused notifications."""
-        self._cancel_notifications_resume_job()
-        self._notifications_paused = False
-        self._notifications_paused_until = None
+        with self._notifications_pause_lock:
+            self._cancel_notifications_resume_job()
+            self._notifications_paused = False
+            self._notifications_paused_until = None
         self._logger.debug("Notifications resumed")
         self._notifications_paused_entity.set_state()
 

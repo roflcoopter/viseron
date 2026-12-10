@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import datetime
+import threading
 from types import SimpleNamespace
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -288,6 +289,7 @@ class _NotificationsStub:
         self._notifications_paused = False
         self._notifications_paused_until: datetime.datetime | None = None
         self._notifications_resume_job = None
+        self._notifications_pause_lock = threading.Lock()
         self._notifications_paused_entity = MagicMock()
 
 
@@ -391,3 +393,52 @@ class TestNotificationsPause:
         assert camera.notifications_paused is False
         assert camera.notifications_paused_until is None
         assert _sensor_state(camera) == "off"
+
+    def test_concurrent_pause_cancels_earlier_resume_job(self) -> None:
+        """An overlapping pause must not leave the earlier resume job alive.
+
+        Two overlapping pause requests (e.g. the per-camera button and the
+        pause-all button run on separate worker threads) interleave between
+        cancelling the old job and assigning the new one, and the earlier
+        scheduled resume survives uncancellable.
+        """
+        camera = _NotificationsStub()
+        first_job, second_job = MagicMock(), MagicMock()
+        first_add_entered = threading.Event()
+        release_first_add = threading.Event()
+        add_job_calls = 0
+
+        def add_job_side_effect(*args: Any, **kwargs: Any) -> MagicMock:
+            nonlocal add_job_calls
+            add_job_calls += 1
+            if add_job_calls == 1:
+                first_add_entered.set()
+                assert release_first_add.wait(timeout=10)
+                return first_job
+            return second_job
+
+        camera._vis.background_scheduler.add_job.side_effect = add_job_side_effect
+
+        pause_first = threading.Thread(
+            target=camera.pause_notifications,
+            args=(NOW + datetime.timedelta(minutes=15),),
+        )
+        pause_first.start()
+        try:
+            assert first_add_entered.wait(timeout=10)
+            # Second pause runs while the first is inside add_job
+            pause_second = threading.Thread(
+                target=camera.pause_notifications,
+                args=(NOW + datetime.timedelta(hours=1),),
+            )
+            pause_second.start()
+        finally:
+            release_first_add.set()
+            pause_first.join(timeout=10)
+            pause_second.join(timeout=10)
+        assert not pause_first.is_alive()
+        assert not pause_second.is_alive()
+
+        first_job.remove.assert_called_once()
+        assert camera._notifications_resume_job is second_job
+        assert camera.notifications_paused_until == NOW + datetime.timedelta(hours=1)
