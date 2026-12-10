@@ -1,5 +1,6 @@
 """Viseron setup script."""
-from setuptools import setup
+
+from setuptools import find_packages, setup
 
 with open("README.md", encoding="utf-8") as f:
     long_description = f.read()
@@ -12,5 +13,7 @@ setup(
     long_description=long_description,
     author="roflcoopter",
     url="https://github.com/roflcoopter/viseron",
-    packages=["viseron"],
+    packages=find_packages(exclude=["tests", "tests.*"]),
+    py_modules=["manager"],
+    include_package_data=True,
 )
