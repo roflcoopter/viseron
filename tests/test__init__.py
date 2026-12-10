@@ -6,6 +6,7 @@ import pytest
 
 from viseron import Viseron, setup_viseron
 from viseron.components.nvr.const import COMPONENT as NVR_COMPONENT
+from viseron.components.storage.const import COMPONENT as STORAGE_COMPONENT
 from viseron.const import LOADED
 
 from tests.common import MockCamera, MockComponent
@@ -106,6 +107,25 @@ def test_setup_viseron_cameras_missing_nvr_loaded(vis, caplog):
     mocked_setup_component.assert_not_called()
     mocked_setup_domains.assert_called_once()
     mocked_load_config.assert_called_once()
+    caplog.clear()
+
+
+def test_setup_viseron_storage_missing_does_not_raise_keyerror(vis, caplog) -> None:
+    """Missing storage in vis.data (e.g. safe mode fallback) must not raise KeyError."""
+    vis.data.pop(STORAGE_COMPONENT, None)
+
+    with (
+        patch("viseron.Viseron", return_value=vis),
+        patch("viseron.setup_components"),
+        patch("viseron.setup_component"),
+        patch("viseron.setup_domains"),
+        patch("viseron.load_config", return_value="Testing"),
+        patch("viseron.components.get_component"),
+    ):
+        setup_viseron(vis)
+
+    assert vis.storage is None
+    assert "Storage component could not be initialized." in caplog.text
     caplog.clear()
 
 
