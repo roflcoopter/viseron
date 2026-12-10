@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import datetime
+import os
 from concurrent.futures import Future
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -12,6 +13,7 @@ import pytest
 import voluptuous as vol
 
 from viseron.components.storage.const import TIMELAPSE_RENDER_MANAGER
+from viseron.components.storage.models import Motion
 from viseron.components.storage.timelapse_render import (
     TimelapseNoFramesError,
     TimelapseRenderBusyError,
@@ -25,6 +27,7 @@ from viseron.components.webserver.websocket_api.commands import (
     _camera_identifier_from_event,
     _event_allowed,
     _state_changed_allowed,
+    export_snapshot,
     export_timespan,
     get_entities,
     render_timelapse,
@@ -328,6 +331,96 @@ class TestGetEntities:
         entities = self._get_entities(_connection(_user(Role.ADMIN, ["cam_a"])))
 
         assert len(entities) == 3
+
+
+def _export_snapshot_result(connection, message) -> list[dict]:
+    """Run export_snapshot and return the messages sent to the client."""
+    async def _run_in_executor(func: Any, *args: Any) -> Any:
+        return func(*args)
+
+    connection.run_in_executor = _run_in_executor
+    connection.webserver.download_tokens = {}
+
+    asyncio.run(export_snapshot(connection, message))
+
+    return [
+        call.args[0] for call in connection.async_send_message.call_args_list
+    ]
+
+
+def test_export_snapshot_motion_event_without_snapshot() -> None:
+    """A motion event without a snapshot reports not-found instead of crashing.
+
+    Motion rows are inserted with snapshot_path=None when the detector has no
+    frame (e.g. MQTT motion events), so shutil.copy(None, ...) raised a
+    TypeError that surfaced as a generic websocket error.
+    """
+    connection = _connection(_user())
+    connection.get_camera.return_value.identifier = "cam_a"
+
+    motion_event = MagicMock(spec=Motion)
+    motion_event.snapshot_path = None
+    session = connection.get_session.return_value.__enter__.return_value
+    session.execute.return_value.scalar_one.return_value = motion_event
+
+    with (
+        patch("viseron.components.webserver.websocket_api.commands.create_directory"),
+        patch("viseron.components.webserver.websocket_api.commands.shutil.copy") as copy,
+    ):
+        messages = _export_snapshot_result(
+            connection,
+            {
+                "type": "export_snapshot",
+                "command_id": 1,
+                "event_type": "motion",
+                "camera_identifier": "cam_a",
+                "snapshot_id": 1,
+            },
+        )
+
+    copy.assert_not_called()
+    assert connection.webserver.download_tokens == {}
+    assert any(
+        "Snapshot with id 1 not found." in str(message) for message in messages
+    )
+
+
+def test_export_snapshot_copies_the_snapshot() -> None:
+    """A motion event with a snapshot is copied and a token is issued."""
+    connection = _connection(_user())
+    connection.get_camera.return_value.identifier = "cam_a"
+
+    motion_event = MagicMock(spec=Motion)
+    motion_event.snapshot_path = "/snapshots/1.jpg"
+    motion_event.created_at = datetime.datetime(2024, 8, 8, 10, 0, 0)
+    session = connection.get_session.return_value.__enter__.return_value
+    session.execute.return_value.scalar_one.return_value = motion_event
+
+    with (
+        patch("viseron.components.webserver.websocket_api.commands.create_directory"),
+        patch("viseron.components.webserver.websocket_api.commands.shutil.copy"),
+        patch(
+            "viseron.components.webserver.websocket_api.commands.get_utc_offset",
+            return_value=datetime.timedelta(0),
+        ),
+    ):
+        messages = _export_snapshot_result(
+            connection,
+            {
+                "type": "export_snapshot",
+                "command_id": 1,
+                "event_type": "motion",
+                "camera_identifier": "cam_a",
+                "snapshot_id": 1,
+            },
+        )
+
+    (token,) = connection.webserver.download_tokens.values()
+    assert os.path.basename(token.filename) == "cam_a-2024-08-08-10-00-00.jpg"
+    assert any(
+        message.get("command_id") == 1 and "token" in str(message)
+        for message in messages
+    )
 
 
 def test_export_timespan_filename() -> None:
