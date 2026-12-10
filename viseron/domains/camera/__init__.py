@@ -7,8 +7,8 @@ import os
 import secrets
 from abc import abstractmethod
 from collections import deque
-from datetime import datetime
 from dataclasses import dataclass
+from datetime import datetime
 from functools import lru_cache
 from threading import Event, Timer
 from typing import TYPE_CHECKING, Any, Literal
@@ -17,6 +17,7 @@ from uuid import uuid4
 import cv2
 import imutils
 from apscheduler.jobstores.base import JobLookupError
+from pydantic import BaseModel
 from sqlalchemy import or_, select
 from typing_extensions import assert_never
 
@@ -34,6 +35,7 @@ from viseron.components.webserver.const import COMPONENT as WEBSERVER_COMPONENT
 from viseron.const import TEMP_DIR
 from viseron.domain_registry import DomainEntry, DomainState
 from viseron.domains import AbstractDomain
+from viseron.domains.camera.config import BaseCameraConfig, plain_password
 from viseron.domains.camera.const import DOMAIN
 from viseron.domains.camera.entity.sensor import (
     CameraAccessTokenSensor,
@@ -86,9 +88,8 @@ from .shared_frames import SharedFrames
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-    from apscheduler.job import Job
-
     import numpy as np
+    from apscheduler.job import Job
 
     from viseron import Viseron
     from viseron.components.nvr.nvr import FrameIntervalCalculator
@@ -131,7 +132,11 @@ class AbstractCamera(AbstractDomain):
     """Represent a camera."""
 
     def __init__(
-        self, vis: Viseron, component: str, config: dict, identifier: str
+        self,
+        vis: Viseron,
+        component: str,
+        config: dict[str, Any] | BaseCameraConfig,
+        identifier: str,
     ) -> None:
         self._vis = vis
         self._config = config
@@ -139,7 +144,8 @@ class AbstractCamera(AbstractDomain):
 
         self._logger = logging.getLogger(f"{self.__module__}.{self.identifier}")
 
-        if self._config[CONFIG_STORAGE]:
+        # A model has had its tiers validated already
+        if self._config[CONFIG_STORAGE] and not isinstance(self._config, BaseModel):
             validate_tiers(self._config)
 
         self._connected: bool = False
@@ -224,13 +230,9 @@ class AbstractCamera(AbstractDomain):
         )
 
         self.fragmenter: Fragmenter = Fragmenter(vis, self)
-        if self.config[CONFIG_PASSWORD]:
-            self._sensitive_string_tracker.add_sensitive_string(
-                self.config[CONFIG_PASSWORD]
-            )
-            self._sensitive_string_tracker.add_sensitive_string(
-                escape_string(self._config[CONFIG_PASSWORD])
-            )
+        if password := plain_password(self.config[CONFIG_PASSWORD]):
+            self._sensitive_string_tracker.add_sensitive_string(password)
+            self._sensitive_string_tracker.add_sensitive_string(escape_string(password))
 
         if self.still_image_configured:
             self._logger.debug("Still image is configured, setting availability.")
@@ -554,7 +556,7 @@ class AbstractCamera(AbstractDomain):
         return bool(go2rtc and self.identifier in go2rtc.configured_cameras())
 
     @property
-    def config(self) -> dict[str, Any]:
+    def config(self) -> dict[str, Any] | BaseCameraConfig:
         """Return camera config."""
         return self._config
 
@@ -737,7 +739,13 @@ class FailedCamera:
 
         self._vis = vis
         self._entry = entry
-        self._config: dict[str, Any] = entry.config[entry.identifier]
+        # The config is not validated, so it can have any shape
+        camera_config = (
+            entry.config[entry.identifier] if isinstance(entry.config, dict) else None
+        )
+        self._config: dict[str, Any] = (
+            camera_config if isinstance(camera_config, dict) else {}
+        )
 
         self._storage = vis.data[STORAGE_COMPONENT]
         self._webserver = vis.data[WEBSERVER_COMPONENT]
@@ -822,7 +830,7 @@ class FailedCamera:
     @property
     def name(self) -> str:
         """Return camera name."""
-        return self._config.get(CONFIG_NAME, self._entry.identifier)
+        return self._config.get(CONFIG_NAME) or self._entry.identifier
 
     @property
     def identifier(self) -> str:

@@ -93,7 +93,6 @@ CONFIG_AUDIO_CODEC = "audio_codec"
 CONFIG_RTSP_TRANSPORT = "rtsp_transport"
 CONFIG_VIDEO_FILTERS = "video_filters"
 CONFIG_PIX_FMT = "pix_fmt"
-CONFIG_FRAME_TIMEOUT = "frame_timeout"
 
 DEFAULT_STREAM_FORMAT = "rtsp"
 DEFAULT_PROTOCOL: Final = None
@@ -104,9 +103,9 @@ DEFAULT_INPUT_ARGS: Final = None
 DEFAULT_HWACCEL_ARGS: list["str"] = []
 DEFAULT_CODEC = "unset"
 DEFAULT_AUDIO_CODEC = "unset"
-DEFAULT_RTSP_TRANSPORT = "tcp"
+DEFAULT_RTSP_TRANSPORT: Final = "tcp"
 DEFAULT_VIDEO_FILTERS: list[str] = []
-DEFAULT_PIX_FMT = "nv12"
+DEFAULT_PIX_FMT: Final = "nv12"
 DEFAULT_FRAME_TIMEOUT = 60
 
 DESC_STREAM_FORMAT = "FFmpeg stream format."
@@ -170,7 +169,6 @@ DEFAULT_RECORDER_AUDIO_CODEC = "unset"
 DEFAULT_RECORDER_VIDEO_FILTERS: list[str] = []
 DEFAULT_RECORDER_AUDIO_FILTERS: list[str] = []
 DEFAULT_RECORDER_OUTPUT_ARGS: list[str] = []
-DEFAULT_SEGMENTS_FOLDER = "/segments"
 
 DESC_RECORDER_HWACCEL_ARGS = "FFmpeg encoder hardware acceleration arguments."
 DESC_RECORDER_CODEC = (
@@ -203,7 +201,6 @@ DESC_RECORDER_FFMPEG_LOGLEVEL = (
 
 
 # CAMERA_SCHEMA constants
-CONFIG_CAMERA = "camera"
 
 CONFIG_HOST = "host"
 CONFIG_USERNAME = "username"
@@ -215,7 +212,6 @@ CONFIG_FFMPEG_RECOVERABLE_ERRORS = "ffmpeg_recoverable_errors"
 CONFIG_FFPROBE_LOGLEVEL = "ffprobe_loglevel"
 CONFIG_RECORDER = "recorder"
 CONFIG_RAW_COMMAND = "raw_command"
-CONFIG_RECORD_ONLY = "record_only"
 
 DEFAULT_USERNAME: Final = None
 DEFAULT_PASSWORD: Final = None

@@ -3,33 +3,25 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
+from typing import TYPE_CHECKING
 
-import voluptuous as vol
-
-from viseron import Viseron
 from viseron.domains import setup_domain
 from viseron.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 
-from .const import COMPONENT, CONFIG_CAMERA, DESC_CAMERA, DESC_COMPONENT
+from .config import FFmpegRoot
+from .const import COMPONENT
 
-CONFIG_SCHEMA = vol.Schema(
-    {
-        vol.Required(COMPONENT, description=DESC_COMPONENT): {
-            vol.Required(CONFIG_CAMERA, description=DESC_CAMERA): {str: object},
-        },
-    },
-    extra=vol.ALLOW_EXTRA,
-)
+if TYPE_CHECKING:
+    from viseron import Viseron
+
+CONFIG_SCHEMA = FFmpegRoot
 
 LOGGER = logging.getLogger(__name__)
 
 
-def setup_domains(vis: Viseron, config: dict[str, Any]) -> None:
+def setup_domains(vis: Viseron, config: FFmpegRoot) -> None:
     """Set up ffmpeg domains."""
-    config = config[COMPONENT]
-
-    for camera_identifier, camera_config in config[CONFIG_CAMERA].items():
+    for camera_identifier, camera_config in config.ffmpeg.camera.items():
         pruned_config = {}
         pruned_config[camera_identifier] = camera_config
         setup_domain(

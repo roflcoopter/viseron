@@ -52,6 +52,7 @@ from viseron.helpers.config_validation import validate_config
 from viseron.helpers.validators import UNDEFINED
 
 from tests.common import MockCamera
+from tests.components.ffmpeg.common import camera_config
 
 if TYPE_CHECKING:
     from collections.abc import Generator
@@ -229,6 +230,75 @@ def test_get_tier_config(
     """Test get_tier_config."""
     mocked_camera = MockCamera(config=camera_config)
     assert _get_tier_config(DEFAULT_CONFIG, mocked_camera) == _storage_config(expected)
+
+
+@pytest.mark.parametrize(
+    ("camera_keys", "expected"),
+    [
+        pytest.param({}, {}, id="nothing_set"),
+        pytest.param(
+            {
+                "recorder": {
+                    "continuous": {"max_age": {"days": 1}},
+                    "events": {"max_size": {"mb": 1024}},
+                }
+            },
+            {
+                "recorder": {
+                    "tiers": [
+                        {
+                            "path": "/",
+                            "continuous": {"max_age": {"days": 1}},
+                            "events": {"max_size": {"mb": 1024}},
+                        }
+                    ]
+                }
+            },
+            id="recorder_retention",
+        ),
+        pytest.param(
+            {"storage": {"recorder": {"tiers": [{"path": "/camera"}]}}},
+            {"recorder": {"tiers": [{"path": "/camera"}]}},
+            id="recorder_tiers",
+        ),
+        pytest.param(
+            {
+                "storage": {
+                    "snapshots": {
+                        "tiers": [{"path": "/camera"}],
+                        "face_recognition": {"tiers": [{"path": "/face"}]},
+                    }
+                }
+            },
+            {
+                "snapshots": {
+                    "tiers": [{"path": "/camera"}],
+                    "face_recognition": {"tiers": [{"path": "/face"}]},
+                }
+            },
+            id="snapshot_tiers",
+        ),
+    ],
+)
+def test_get_tier_config_from_a_camera_model(
+    camera_keys: dict[str, Any], expected: dict[str, Any]
+) -> None:
+    """Tiers that a ported camera component sets override the storage config."""
+    mocked_camera = MockCamera(config=camera_config(**camera_keys))
+    assert _get_tier_config(DEFAULT_CONFIG, mocked_camera) == _storage_config(expected)
+
+
+def test_get_tier_config_timelapse_from_a_camera_model() -> None:
+    """A ported camera component can override the timelapse tiers."""
+    config = _storage_config({CONFIG_TIMELAPSE: {CONFIG_TIERS: [TIMELAPSE_TIER]}})
+    mocked_camera = MockCamera(
+        config=camera_config(storage={"timelapse": {"tiers": [CAMERA_TIMELAPSE_TIER]}})
+    )
+    tier_config = _get_tier_config(config, mocked_camera)
+    assert tier_config.timelapse is not None
+    assert tier_config.timelapse.tiers == [
+        TimelapseTier.model_validate(CAMERA_TIMELAPSE_TIER)
+    ]
 
 
 def test_get_tier_config_snapshots_replace_domains() -> None:

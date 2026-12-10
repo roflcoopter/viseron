@@ -3,6 +3,8 @@
     "type": "map",
     "value": [
       {
+        "type": "map",
+        "value": [],
         "name": {
           "type": "CAMERA_IDENTIFIER"
         },
