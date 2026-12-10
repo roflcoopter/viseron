@@ -740,7 +740,9 @@ class FailedCamera:
         self._vis = vis
         self._entry = entry
         # The config is not validated, so it can have any shape
-        camera_config = entry.config[entry.identifier]
+        camera_config = (
+            entry.config[entry.identifier] if isinstance(entry.config, dict) else None
+        )
         self._config: dict[str, Any] = (
             camera_config if isinstance(camera_config, dict) else {}
         )
