@@ -67,8 +67,9 @@ def get_handler(api_version: str, endpoint: str):
                     return getattr(module, handler_name)
 
             except ImportError as error:
-                LOGGER.debug(
+                LOGGER.warning(
                     f"Error importing nested API handler {module_import_path}: {error}",
+                    exc_info=True,
                 )
                 continue
 

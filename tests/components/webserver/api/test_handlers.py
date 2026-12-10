@@ -1,13 +1,16 @@
 """Test the API handlers."""
 
 import json
+import logging
 from http import HTTPStatus
 from unittest.mock import PropertyMock, patch
 
+import pytest
 import tornado.web
 import voluptuous as vol
 
-from viseron.components.webserver.api.handlers import BaseAPIHandler
+from viseron.components.webserver.api import get_handler
+from viseron.components.webserver.api.handlers import APINotFoundHandler, BaseAPIHandler
 from viseron.components.webserver.auth import Role, User
 from viseron.components.webserver.rate_limit import RateLimiter
 
@@ -514,3 +517,41 @@ class TestBaseAPIHandler(TestAppBaseAuth):
         for _ in range(5):
             response = self.fetch("/api/v1/rate_limited", method="GET")
             assert response.code == HTTPStatus.OK
+
+
+@pytest.mark.parametrize(
+    ("endpoint", "expected_log"),
+    [
+        pytest.param(
+            "tune",
+            "Error importing API handler tune",
+            id="direct_endpoint",
+        ),
+        pytest.param(
+            "tune/camera_1",
+            "Error importing nested API handler tune",
+            id="nested_endpoint",
+        ),
+    ],
+)
+def test_get_handler_logs_warning_on_import_error(
+    caplog: pytest.LogCaptureFixture,
+    endpoint: str,
+    expected_log: str,
+) -> None:
+    """Import errors in matched API handlers must be logged at WARNING."""
+    get_handler.cache_clear()
+    try:
+        with (
+            patch(
+                "viseron.components.webserver.api.importlib.import_module",
+                side_effect=ModuleNotFoundError("No module named 'optional_dep'"),
+            ),
+            caplog.at_level(logging.WARNING, logger="viseron.components.webserver.api"),
+        ):
+            handler = get_handler("v1", endpoint)
+    finally:
+        get_handler.cache_clear()
+
+    assert handler is APINotFoundHandler
+    assert expected_log in caplog.text
