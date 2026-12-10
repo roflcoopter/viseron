@@ -17,6 +17,7 @@ import voluptuous as vol
 from viseron.components.storage.models import TriggerTypes
 from viseron.components.webserver.api.handlers import BaseAPIHandler
 from viseron.components.webserver.auth import Role
+from viseron.domains.camera.config import plain_password
 from viseron.domains.camera.const import (
     AUTHENTICATION_BASIC,
     AUTHENTICATION_DIGEST,
@@ -118,21 +119,14 @@ class CameraAPIHandler(BaseAPIHandler):
         self, camera: AbstractCamera
     ) -> httpx.DigestAuth | httpx.BasicAuth | None:
         """Return auth for camera."""
-        if (
-            camera.still_image
-            and camera.still_image[CONFIG_USERNAME]
-            and camera.still_image[CONFIG_PASSWORD]
-        ):
-            if camera.still_image[CONFIG_AUTHENTICATION] == AUTHENTICATION_DIGEST:
-                return httpx.DigestAuth(
-                    camera.still_image[CONFIG_USERNAME],
-                    camera.still_image[CONFIG_PASSWORD],
-                )
-            if camera.still_image[CONFIG_AUTHENTICATION] == AUTHENTICATION_BASIC:
-                return httpx.BasicAuth(
-                    camera.still_image[CONFIG_USERNAME],
-                    camera.still_image[CONFIG_PASSWORD],
-                )
+        still_image = camera.still_image
+        username = still_image[CONFIG_USERNAME] if still_image else None
+        password = plain_password(still_image[CONFIG_PASSWORD]) if still_image else None
+        if username and password:
+            if still_image[CONFIG_AUTHENTICATION] == AUTHENTICATION_DIGEST:
+                return httpx.DigestAuth(username, password)
+            if still_image[CONFIG_AUTHENTICATION] == AUTHENTICATION_BASIC:
+                return httpx.BasicAuth(username, password)
         return None
 
     def _snapshot_from_url(self, camera: AbstractCamera) -> bytes | None:

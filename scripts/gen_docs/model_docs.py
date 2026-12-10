@@ -38,6 +38,7 @@ def convert_model(model: type[BaseModel]) -> list[dict[str, Any]]:
 def _convert_fields(model: type[BaseModel]) -> list[dict[str, Any]]:
     """Return one docs entry per field of the model."""
     entries = []
+    inclusive = _inclusive_keys(model)
     for name, field in model.model_fields.items():
         key = field.alias or name
         entry = _as_entry(_convert_type(field.annotation, field.metadata))
@@ -54,6 +55,8 @@ def _convert_fields(model: type[BaseModel]) -> list[dict[str, Any]]:
 
         if field.deprecated:
             entry["deprecated"] = True
+        elif key in inclusive:
+            entry["inclusive"] = True
         elif field.is_required():
             entry["required"] = True
         else:
@@ -61,6 +64,12 @@ def _convert_fields(model: type[BaseModel]) -> list[dict[str, Any]]:
         entry["default"] = _default(field)
         entries.append(entry)
     return entries
+
+
+def _inclusive_keys(model: type[BaseModel]) -> set[str]:
+    """Return the keys that must be given together, declared with dependentRequired."""
+    dependent = model.model_json_schema().get("dependentRequired", {})
+    return set(dependent) | {key for keys in dependent.values() for key in keys}
 
 
 def _deprecation_message(key: str, field: FieldInfo) -> str | None:

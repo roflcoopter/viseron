@@ -8,7 +8,7 @@ import os
 import subprocess as sp
 from dataclasses import dataclass
 from functools import cache
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from viseron.const import (
     CAMERA_SEGMENT_DURATION,
@@ -18,13 +18,12 @@ from viseron.const import (
     ENV_RASPBERRYPI3,
     ENV_RASPBERRYPI4,
 )
+from viseron.domains.camera.config import plain_password
 from viseron.exceptions import FFprobeError, FFprobeTimeout, StreamInformationError
 from viseron.helpers import escape_string
 from viseron.helpers.logs import LogPipe, UnhelpfullLogFilter
-from viseron.helpers.validators import UNDEFINED
 from viseron.watchdog.subprocess_watchdog import RestartablePopen
 
-from .pipe import FFmpegPipe
 from .const import (
     CAMERA_INPUT_ARGS,
     CONFIG_AUDIO_CODEC,
@@ -73,9 +72,16 @@ from .const import (
     ORIN_RAWVIDEO_OUTPUT,
     STREAM_FORMAT_MAP,
 )
+from .pipe import FFmpegPipe
 
 if TYPE_CHECKING:
     from viseron.components.ffmpeg.camera import Camera
+
+    from .config import CameraConfig, StreamConfig
+
+    # The GStreamer camera passes its config as a dict until it is ported
+    StreamConfigType: TypeAlias = StreamConfig | dict[str, Any]
+    CameraConfigType: TypeAlias = CameraConfig | dict[str, Any]
 
 
 @dataclass
@@ -88,7 +94,7 @@ class StreamInformation:
     codec: str
     audio_codec: str | None
     url: str
-    config: dict[str, Any]
+    config: StreamConfigType
 
 
 @cache
@@ -133,7 +139,7 @@ class Stream:
 
     def __init__(
         self,
-        config: dict[str, Any],
+        config: CameraConfigType,
         camera: Camera,
         camera_identifier: str,
         attempt: int = 1,
@@ -260,10 +266,10 @@ class Stream:
     def output_fps(self, fps: int) -> None:
         self._output_fps = fps
 
-    def get_stream_url(self, stream_config: dict[str, Any]) -> str:
+    def get_stream_url(self, stream_config: StreamConfigType) -> str:
         """Return stream url."""
         username = self._config[CONFIG_USERNAME]
-        password = self._config[CONFIG_PASSWORD]
+        password = plain_password(self._config[CONFIG_PASSWORD])
         auth = ""
         if username is not None and password is not None:
             auth = f"{username}:{escape_string(password)}@"
@@ -281,7 +287,7 @@ class Stream:
         )
 
     def get_stream_information(
-        self, stream_config: dict[str, Any]
+        self, stream_config: StreamConfigType
     ) -> StreamInformation:
         """Return stream information."""
         # If any of the parameters are unset we need to fetch them using FFprobe
@@ -343,7 +349,7 @@ class Stream:
         )
 
     def get_decoder_codec(
-        self, stream_config: dict[str, Any], stream_codec: str
+        self, stream_config: StreamConfigType, stream_codec: str
     ) -> list[str]:
         """Return decoder codec set in config or from predefined codec map."""
         if stream_config[CONFIG_CODEC] and stream_config[CONFIG_CODEC] != DEFAULT_CODEC:
@@ -380,8 +386,9 @@ class Stream:
     @property
     def encoder_codec(self) -> str:
         """Return encoder codec set in config."""
-        if self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC] != UNDEFINED:
-            return self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC]
+        # Not set is the same as null, and the GStreamer camera uses UNDEFINED
+        if codec := self._config[CONFIG_RECORDER][CONFIG_RECORDER_CODEC]:
+            return codec
         if self.is_mjpeg_stream or self._mainstream.codec.lower() in ["mpeg4", "mp4v"]:
             self._logger.warning(
                 "Browser-incompatible stream codec detected. Defaulting to h264 "
@@ -397,7 +404,7 @@ class Stream:
         return ["-c:v", self.encoder_codec]
 
     def stream_command(
-        self, stream_config: dict[str, Any], stream_codec: str, stream_url: str
+        self, stream_config: StreamConfigType, stream_codec: str, stream_url: str
     ) -> list[str]:
         """Return FFmpeg input stream."""
         if stream_config[CONFIG_INPUT_ARGS]:
@@ -646,7 +653,7 @@ class FFprobe:
     """FFprobe wrapper class."""
 
     def __init__(
-        self, config: dict[str, Any], camera_identifier: str, attempt: int
+        self, config: CameraConfigType, camera_identifier: str, attempt: int
     ) -> None:
         self._logger = logging.getLogger(__name__ + "." + camera_identifier)
         self._config = config
@@ -654,7 +661,7 @@ class FFprobe:
         self._ffprobe_timeout = FFPROBE_TIMEOUT * attempt
 
     def stream_information(
-        self, stream_url: str, stream_config: dict[str, Any]
+        self, stream_url: str, stream_config: StreamConfigType
     ) -> tuple[int, int, int, str | None, str | None]:
         """Return stream information using FFprobe."""
         width, height, fps, codec, audio_codec = 0, 0, 0, None, None
@@ -696,7 +703,7 @@ class FFprobe:
     def run_ffprobe(
         self,
         stream_url: str,
-        stream_config: dict[str, Any],
+        stream_config: StreamConfigType,
     ) -> dict[str, Any]:
         """Run FFprobe command."""
         ffprobe_command = (

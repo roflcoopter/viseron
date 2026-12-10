@@ -35,6 +35,7 @@ from tests.common import (
     MockMotionDetectorExternal,
     MockObjectDetector,
 )
+from tests.components.ffmpeg.common import camera_config
 from tests.conftest import MockViseron
 
 
@@ -1380,3 +1381,35 @@ class TestNVRRecordingSchedule:
         feed_frame_to_nvr(nvr)
         nvr._run()
         assert camera.is_recording is True
+
+
+DAYTIME = {
+    "schedule": {
+        "events": [{"start": "0 8 * * *", "end": "0 18 * * *"}],
+        "timezone": "UTC",
+    }
+}
+
+
+@pytest.mark.parametrize(
+    ("recorder", "hour", "allowed"),
+    [
+        pytest.param({}, 20, True, id="no_schedule"),
+        pytest.param(
+            {"schedule": {"timezone": "UTC"}}, 20, True, id="events_not_restricted"
+        ),
+        pytest.param(DAYTIME, 12, True, id="inside"),
+        pytest.param(DAYTIME, 20, False, id="outside"),
+    ],
+)
+def test_event_recording_scheduled_from_a_camera_model(
+    recorder: dict, hour: int, allowed: bool
+) -> None:
+    """The event schedule of a camera model decides if events are recorded."""
+    nvr = SimpleNamespace(
+        _camera=SimpleNamespace(config=camera_config(recorder=recorder))
+    )
+    now = datetime.datetime(2026, 1, 1, hour, tzinfo=datetime.timezone.utc)
+
+    with patch("viseron.domains.camera.schedule.utcnow", return_value=now):
+        assert NVR._event_recording_scheduled(nvr) is allowed  # type: ignore[arg-type]
