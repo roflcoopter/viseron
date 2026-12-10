@@ -39,8 +39,6 @@ CAMERA_INPUT_ARGS = [
     "ignore_err",
     "-use_wallclock_as_timestamps",
     "1",
-    "-vsync",
-    "0",
 ]
 
 FFMPEG_LOGLEVELS = {
