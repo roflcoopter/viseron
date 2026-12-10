@@ -160,6 +160,10 @@ WARNING_FILENAME_PATTERN_THUMBNAIL = (
     "version. {DEPRECATED_FILENAME_PATTERN_THUMBNAIL}"
 )
 
+DEPRECATION_RETAIN: Final = "Please use 'max_age' in the 'storage' component instead."
+DEPRECATION_FOLDER: Final = "Please use the 'storage' component instead."
+DEPRECATION_EXTENSION: Final = "'mp4' is the only supported extension."
+
 DESC_STORAGE = (
     "Storage options for the camera.<br>"
     "Overrides the configuration in the "
@@ -258,6 +262,7 @@ DESC_USE_LAST_SNAPSHOT_ON_ERROR = (
 )
 
 INCLUSION_GROUP_AUTHENTICATION = "authentication"
+MESSAGE_AUTHENTICATION: Final = "username and password must be provided together"
 
 AUTHENTICATION_BASIC = "basic"
 AUTHENTICATION_DIGEST = "digest"

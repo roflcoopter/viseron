@@ -35,6 +35,7 @@ from tests.common import (
     MockMotionDetectorExternal,
     MockObjectDetector,
 )
+from tests.components.ffmpeg.common import camera_config
 from tests.conftest import MockViseron
 
 
@@ -306,6 +307,47 @@ class TestNVRInit:
             in rec.message
         ]
         assert warnings, "Expected warning about require_motion without motion detector"
+
+
+class TestNVRObjectEventScanError:
+    """process_object_event tests for the scan/scan_error gate."""
+
+    def test_stale_objects_do_not_trigger_recording_after_scan_error(self, vis):
+        """Objects must be ignored while the last scan errored.
+
+        The gate used to skip only when the scanner was idle AND error-free,
+        so after a scan error (scanner marked failed, results stale) processing
+        continued and stale detections could start recordings.
+        """
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        nvr, camera = make_nvr(vis, object_detector=object_detector)
+        configure_camera_for_recording_tests(camera, FakeTime())
+
+        scanner = nvr._frame_scanners[OBJECT_DETECTOR]
+        scanner.scan = False
+        scanner.scan_error = True
+        object_detector.objects_in_fov = [
+            SimpleNamespace(trigger_event_recording=True, label="person")
+        ]
+
+        nvr.process_object_event()
+        assert nvr._start_recorder is False
+
+    def test_objects_trigger_recording_when_scan_is_healthy(self, vis):
+        """Objects trigger recording when scanning and error-free (control)."""
+        object_detector = MockObjectDetector(fps=5, scan_on_motion_only=False)
+        nvr, camera = make_nvr(vis, object_detector=object_detector)
+        configure_camera_for_recording_tests(camera, FakeTime())
+
+        scanner = nvr._frame_scanners[OBJECT_DETECTOR]
+        scanner.scan = True
+        scanner.scan_error = False
+        object_detector.objects_in_fov = [
+            SimpleNamespace(trigger_event_recording=True, label="person")
+        ]
+
+        nvr.process_object_event()
+        assert nvr._start_recorder is True
 
 
 class TestNVRRunMotionOnly:
@@ -1339,3 +1381,35 @@ class TestNVRRecordingSchedule:
         feed_frame_to_nvr(nvr)
         nvr._run()
         assert camera.is_recording is True
+
+
+DAYTIME = {
+    "schedule": {
+        "events": [{"start": "0 8 * * *", "end": "0 18 * * *"}],
+        "timezone": "UTC",
+    }
+}
+
+
+@pytest.mark.parametrize(
+    ("recorder", "hour", "allowed"),
+    [
+        pytest.param({}, 20, True, id="no_schedule"),
+        pytest.param(
+            {"schedule": {"timezone": "UTC"}}, 20, True, id="events_not_restricted"
+        ),
+        pytest.param(DAYTIME, 12, True, id="inside"),
+        pytest.param(DAYTIME, 20, False, id="outside"),
+    ],
+)
+def test_event_recording_scheduled_from_a_camera_model(
+    recorder: dict, hour: int, allowed: bool
+) -> None:
+    """The event schedule of a camera model decides if events are recorded."""
+    nvr = SimpleNamespace(
+        _camera=SimpleNamespace(config=camera_config(recorder=recorder))
+    )
+    now = datetime.datetime(2026, 1, 1, hour, tzinfo=datetime.timezone.utc)
+
+    with patch("viseron.domains.camera.schedule.utcnow", return_value=now):
+        assert NVR._event_recording_scheduled(nvr) is allowed  # type: ignore[arg-type]

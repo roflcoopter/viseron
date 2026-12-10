@@ -7,11 +7,16 @@ import json
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import httpx
+import pytest
+
 from viseron.components.nvr.nvr import OperationState
 from viseron.components.storage.models import TriggerTypes
+from viseron.components.webserver.api.v1.camera import CameraAPIHandler
 from viseron.components.webserver.auth import Role, User
 
 from tests.common import MockCamera
+from tests.components.ffmpeg.common import camera_config
 from tests.components.webserver.common import TestAppBaseAuth
 
 if TYPE_CHECKING:
@@ -756,3 +761,57 @@ class TestCameraAPIHandlerNotifications(TestAppBaseAuth):
 
             assert response.code == 403, role
             camera.pause_notifications.assert_not_called()
+
+
+STILL_IMAGE = {"url": "http://camera/still.jpg", "username": "user", "password": "pass"}
+
+
+def _auth(still_image: object) -> httpx.Auth | None:
+    """Return the auth used to fetch the still image of a camera."""
+    camera = MagicMock(still_image=still_image)
+    return CameraAPIHandler._get_auth(MagicMock(), camera)
+
+
+@pytest.mark.parametrize(
+    "still_image",
+    [
+        pytest.param(
+            camera_config(
+                still_image={**STILL_IMAGE, "authentication": "basic"}
+            ).still_image,
+            id="model",
+        ),
+        # The GStreamer camera passes a dict, where the password is a string
+        pytest.param({**STILL_IMAGE, "authentication": "basic"}, id="dict"),
+    ],
+)
+def test_still_image_basic_auth(still_image: object) -> None:
+    """The password that is sent is the real one, not the masked secret."""
+    auth = _auth(still_image)
+
+    assert auth is not None
+    request = next(auth.auth_flow(httpx.Request("GET", STILL_IMAGE["url"])))
+    assert request.headers["Authorization"] == "Basic dXNlcjpwYXNz"
+
+
+def test_still_image_digest_auth() -> None:
+    """Digest auth gets the real password."""
+    config = camera_config(still_image={**STILL_IMAGE, "authentication": "digest"})
+
+    auth = _auth(config.still_image)
+
+    assert isinstance(auth, httpx.DigestAuth)
+    assert auth._password == b"pass"
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        pytest.param({}, id="nothing_set"),
+        pytest.param(STILL_IMAGE, id="no_authentication"),
+        pytest.param({"authentication": "basic"}, id="no_credentials"),
+    ],
+)
+def test_still_image_without_auth(keys: dict[str, str]) -> None:
+    """No auth is sent unless both credentials and authentication are set."""
+    assert _auth(camera_config(still_image=keys).still_image) is None

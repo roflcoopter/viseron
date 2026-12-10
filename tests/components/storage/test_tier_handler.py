@@ -5,6 +5,7 @@ from __future__ import annotations
 import datetime
 import logging
 import os
+import pickle
 import shutil
 import threading
 import time
@@ -21,7 +22,6 @@ from viseron.components.storage import TIER_CATEGORIES, Storage
 from viseron.components.storage.config import RecorderTier, Tier
 from viseron.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
-    CONFIG_PATH,
     CONFIG_RECORDER,
     LATEST_SNAPSHOT_FILENAME,
     TIER_CATEGORY_RECORDER,
@@ -65,9 +65,11 @@ from viseron.domains.camera.const import (
     CONFIG_SCHEDULE_CONTINUOUS,
     CONFIG_SCHEDULE_TIMEZONE,
 )
+from viseron.domains.camera.schedule import schedule_active
 from viseron.helpers import utcnow
 
 from tests.common import BaseTestWithRecordings
+from tests.components.ffmpeg.common import camera_config
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -892,7 +894,7 @@ def _two_tiers(
 
 def _tier_file(tier_handler: TierHandler, filename: str) -> str:
     return os.path.join(
-        tier_handler.tier[CONFIG_PATH],
+        tier_handler.tier.path,
         tier_handler._category,
         tier_handler._subcategory,
         "test",
@@ -920,7 +922,7 @@ def _start_move(
         src_handler._subcategory,
         src,
         dst,
-        dst_handler.tier[CONFIG_PATH],
+        dst_handler.tier.path,
         logging.getLogger(__name__),
     )
     os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -1148,7 +1150,7 @@ def test_failed_move_does_not_hand_over_row(
         TIER_SUBCATEGORY_SEGMENTS,
         src,
         dst,
-        tier1.tier[CONFIG_PATH],
+        tier1.tier.path,
         logging.getLogger(__name__),
     )
     callback = db_storage.tier_check_worker_send_command.call_args.kwargs["callback"]
@@ -1373,7 +1375,7 @@ def test_snapshot_references_untouched_on_move_failure(
         subcategory,
         src,
         dst,
-        tier1.tier[CONFIG_PATH],
+        tier1.tier.path,
         logging.getLogger(__name__),
     )
     assert _snapshot_paths(db_storage, model) == [src]
@@ -1382,3 +1384,47 @@ def test_snapshot_references_untouched_on_move_failure(
     callback(DataItemMoveFile(cmd="move_file", src=src, dst=dst, error="boom"))
 
     assert _snapshot_paths(db_storage, model) == [src]
+
+
+@pytest.mark.parametrize(
+    ("hour", "active"),
+    [pytest.param(12, True, id="inside"), pytest.param(20, False, id="outside")],
+)
+def test_create_dataitem_schedule_from_a_camera_model(
+    vis: MockViseron, hour: int, active: bool
+) -> None:
+    """The schedule of a camera model can be evaluated by the tier check subprocess."""
+    mock_camera = Mock()
+    mock_camera.identifier = "test"
+    mock_camera.recorder.lookback = 7
+    mock_camera.config = camera_config(
+        recorder={
+            "continuous_recording": True,
+            "schedule": {
+                "continuous": [{"start": "0 8 * * *", "end": "0 18 * * *"}],
+                "timezone": "UTC",
+            },
+        }
+    )
+    tier_handler = SegmentsTierHandler(
+        vis,
+        mock_camera,
+        0,
+        "recorder",
+        "segments",
+        _get_tier_config(events=True, continuous=True),
+        None,
+    )
+
+    # The item is pickled when it is sent to the subprocess
+    item = pickle.loads(pickle.dumps(tier_handler._create_dataitem()))  # noqa: S301
+
+    now = datetime.datetime(2026, 1, 1, hour, tzinfo=datetime.timezone.utc)
+    assert item.continuous_schedule is not None
+    assert item.continuous_schedule_timezone == "UTC"
+    assert (
+        schedule_active(
+            item.continuous_schedule, item.continuous_schedule_timezone, now
+        )
+        is active
+    )
