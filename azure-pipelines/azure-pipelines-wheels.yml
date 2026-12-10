@@ -11,6 +11,11 @@ trigger:
   paths:
     include:
       - requirements.txt
+      - requirements-3.9.txt
+      - requirements_conflicts.txt
+      - docker/Dockerfile.wheels
+      - docker/jetson-nano/Dockerfile.wheels
+      - docker/opencv-python-headless-setup.py
 pr: none
 
 pool:

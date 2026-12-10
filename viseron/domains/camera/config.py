@@ -1,12 +1,22 @@
 """Camera domain config."""
 
+from __future__ import annotations
+
+from typing import Annotated, Literal
+
 import voluptuous as vol
+from pydantic import ConfigDict, Field, SecretStr, model_validator
+from pydantic_core import PydanticCustomError
+from typing_extensions import Self
 
 from viseron.components.storage.config import (
     RECORDER_SCHEMA as STORAGE_RECORDER_SCHEMA,
-)
-from viseron.components.storage.config import (
     TIER_SCHEMA_BASE,
+    RecorderConfig as StorageRecorderConfig,
+    SnapshotsConfig,
+    SnapshotsTiers,
+    TierRetention,
+    TimelapseConfig,
     get_snapshots_schema,
     get_timelapse_schema,
 )
@@ -18,6 +28,14 @@ from viseron.components.storage.const import (
     DESC_CONTINUOUS,
     DESC_EVENTS,
     DESC_SNAPSHOTS,
+    DESC_SNAPSHOTS_TIERS,
+)
+from viseron.helpers.config_model import ConfigModel, MapKey
+from viseron.helpers.config_types import (
+    CronExpression as CronExpressionType,
+    NoneToDict,
+    Slug as SlugType,
+    Timezone as TimezoneType,
 )
 from viseron.helpers.validators import (
     UNDEFINED,
@@ -107,6 +125,9 @@ from .const import (
     DEPRECATED_FILENAME_PATTERN_THUMBNAIL,
     DEPRECATED_FOLDER,
     DEPRECATED_RETAIN,
+    DEPRECATION_EXTENSION,
+    DEPRECATION_FOLDER,
+    DEPRECATION_RETAIN,
     DESC_AUTHENTICATION,
     DESC_CONTINUOUS_RECORDING,
     DESC_CREATE_EVENT_CLIP,
@@ -151,6 +172,7 @@ from .const import (
     DESC_USE_LAST_SNAPSHOT_ON_ERROR,
     DESC_USERNAME,
     INCLUSION_GROUP_AUTHENTICATION,
+    MESSAGE_AUTHENTICATION,
     WARNING_EXTENSION,
     WARNING_FILENAME_PATTERN_THUMBNAIL,
     WARNING_FOLDER,
@@ -422,3 +444,198 @@ BASE_CONFIG_SCHEMA = vol.Schema(
         ),
     }
 )
+
+
+def plain_password(password: str | SecretStr | None) -> str | None:
+    """Return a password as a plain string.
+
+    The camera components that are not ported yet keep their password as a string,
+    and the ported ones as a SecretStr. Remove this when all of them are ported.
+    """
+    if isinstance(password, SecretStr):
+        return password.get_secret_value()
+    return password
+
+
+MjpegStreamName = Annotated[SlugType, MapKey(description=DESC_MJPEG_STREAM)]
+
+
+class MjpegStreamConfig(ConfigModel):
+    """A static MJPEG stream."""
+
+    width: int = Field(default=DEFAULT_MJPEG_WIDTH, description=DESC_MJPEG_WIDTH)
+    height: int = Field(default=DEFAULT_MJPEG_HEIGHT, description=DESC_MJPEG_HEIGHT)
+    draw_objects: bool = Field(
+        default=DEFAULT_MJPEG_DRAW_OBJECTS, description=DESC_MJPEG_DRAW_OBJECTS
+    )
+    draw_motion: bool = Field(
+        default=DEFAULT_MJPEG_DRAW_MOTION, description=DESC_MJPEG_DRAW_MOTION
+    )
+    draw_motion_mask: bool = Field(
+        default=DEFAULT_MJPEG_DRAW_MOTION_MASK, description=DESC_MJPEG_DRAW_MOTION_MASK
+    )
+    draw_object_mask: bool = Field(
+        default=DEFAULT_MJPEG_DRAW_OBJECT_MASK, description=DESC_MJPEG_DRAW_OBJECT_MASK
+    )
+    draw_post_processor_mask: bool = Field(
+        default=DEFAULT_MJPEG_DRAW_POST_PROCESSOR_MASK,
+        description=DESC_MJPEG_DRAW_POST_PROCESSOR_MASK,
+    )
+    draw_zones: bool = Field(
+        default=DEFAULT_MJPEG_DRAW_ZONES, description=DESC_MJPEG_DRAW_ZONES
+    )
+    rotate: int = Field(default=DEFAULT_MJPEG_ROTATE, description=DESC_MJPEG_ROTATE)
+    mirror: bool = Field(default=DEFAULT_MJPEG_MIRROR, description=DESC_MJPEG_MIRROR)
+
+
+class ThumbnailConfig(ConfigModel):
+    """The thumbnail that is created when a recording starts."""
+
+    save_to_disk: bool = Field(
+        default=DEFAULT_SAVE_TO_DISK, description=DESC_SAVE_TO_DISK
+    )
+    filename_pattern: str | None = Field(
+        default=None,
+        deprecated=DEPRECATED_FILENAME_PATTERN_THUMBNAIL,
+        description=DESC_FILENAME_PATTERN_THUMBNAIL,
+    )
+
+
+class ScheduleEntry(ConfigModel):
+    """A period of time, from when start fires until end fires."""
+
+    start: CronExpressionType = Field(description=DESC_SCHEDULE_START)
+    end: CronExpressionType = Field(description=DESC_SCHEDULE_END)
+
+
+class RecordingSchedule(ConfigModel):
+    """When recordings are allowed. A kind that is not set is always allowed."""
+
+    events: list[ScheduleEntry] | None = Field(
+        default=None, description=DESC_SCHEDULE_EVENTS
+    )
+    continuous: list[ScheduleEntry] | None = Field(
+        default=None, description=DESC_SCHEDULE_CONTINUOUS
+    )
+    timezone: TimezoneType | None = Field(
+        default=None, description=DESC_SCHEDULE_TIMEZONE
+    )
+
+
+class RecorderConfig(ConfigModel):
+    """Recorder config that all camera components share."""
+
+    lookback: int = Field(default=DEFAULT_LOOKBACK, ge=0, description=DESC_LOOKBACK)
+    idle_timeout: int = Field(
+        default=DEFAULT_IDLE_TIMEOUT, ge=0, description=DESC_IDLE_TIMEOUT
+    )
+    max_recording_time: int = Field(
+        default=DEFAULT_MAX_RECORDING_TIME, ge=0, description=DESC_MAX_RECORDING_TIME
+    )
+    retain: int | None = Field(
+        default=None, ge=1, deprecated=DEPRECATION_RETAIN, description=DESC_RETAIN
+    )
+    folder: str | None = Field(
+        default=None, deprecated=DEPRECATION_FOLDER, description=DESC_FOLDER
+    )
+    filename_pattern: str = Field(
+        default=DEFAULT_FILENAME_PATTERN, description=DESC_FILENAME_PATTERN
+    )
+    extension: str | None = Field(
+        default=None, deprecated=DEPRECATION_EXTENSION, description=DESC_EXTENSION
+    )
+    thumbnail: Annotated[ThumbnailConfig, NoneToDict] = Field(
+        default_factory=ThumbnailConfig, description=DESC_THUMBNAIL
+    )
+    continuous: TierRetention | None = Field(default=None, description=DESC_CONTINUOUS)
+    events: TierRetention | None = Field(default=None, description=DESC_EVENTS)
+    create_event_clip: bool = Field(
+        default=DEFAULT_CREATE_EVENT_CLIP, description=DESC_CREATE_EVENT_CLIP
+    )
+    continuous_recording: bool = Field(
+        default=DEFAULT_CONTINUOUS_RECORDING, description=DESC_CONTINUOUS_RECORDING
+    )
+    schedule: RecordingSchedule | None = Field(default=None, description=DESC_SCHEDULE)
+
+
+class StillImageConfig(ConfigModel):
+    """Where the still image of a camera is fetched from."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "dependentRequired": {
+                "username": ["password"],
+                "password": ["username"],
+            }
+        }
+    )
+
+    url: str | None = Field(default=DEFAULT_URL, description=DESC_URL)
+    username: str | None = Field(default=DEFAULT_USERNAME, description=DESC_USERNAME)
+    password: SecretStr | None = Field(
+        default=DEFAULT_PASSWORD, description=DESC_PASSWORD
+    )
+    authentication: Literal["basic", "digest"] | None = Field(
+        default=DEFAULT_AUTHENTICATION, description=DESC_AUTHENTICATION
+    )
+    refresh_interval: int = Field(
+        default=DEFAULT_REFRESH_INTERVAL, ge=1, description=DESC_REFRESH_INTERVAL
+    )
+    width: int | None = Field(
+        default=DEFAULT_STILL_IMAGE_WIDTH, ge=1, description=DESC_STILL_IMAGE_WIDTH
+    )
+    height: int | None = Field(
+        default=DEFAULT_STILL_IMAGE_HEIGHT, ge=1, description=DESC_STILL_IMAGE_HEIGHT
+    )
+    use_last_snapshot_on_error: bool = Field(
+        default=DEFAULT_USE_LAST_SNAPSHOT_ON_ERROR,
+        description=DESC_USE_LAST_SNAPSHOT_ON_ERROR,
+    )
+
+    @model_validator(mode="after")
+    def _check_authentication(self) -> Self:
+        if (self.username is None) != (self.password is None):
+            raise PydanticCustomError("authentication", MESSAGE_AUTHENTICATION)
+        return self
+
+
+class CameraSnapshotsConfig(SnapshotsConfig):
+    """Snapshot tiers of a camera.
+
+    They replace the snapshots config of the storage component as a whole,
+    including the tiers of each domain, so the common tiers have no default.
+    """
+
+    tiers: SnapshotsTiers = Field(description=DESC_SNAPSHOTS_TIERS)
+
+
+class CameraStorageConfig(ConfigModel):
+    """Tiers of a camera. A section that is set replaces the one of storage."""
+
+    recorder: StorageRecorderConfig | None = Field(
+        default=None, description=DESC_RECORDER
+    )
+    snapshots: CameraSnapshotsConfig | None = Field(
+        default=None, description=DESC_SNAPSHOTS
+    )
+    timelapse: TimelapseConfig | None = Field(
+        default=None, description=DESC_STORAGE_TIMELAPSE
+    )
+
+
+class BaseCameraConfig(ConfigModel):
+    """Config that all camera components share. They add their own keys to it."""
+
+    name: str | None = Field(default=DEFAULT_NAME, min_length=1, description=DESC_NAME)
+    mjpeg_streams: Annotated[dict[MjpegStreamName, MjpegStreamConfig], NoneToDict] = (
+        Field(default_factory=dict, description=DESC_MJPEG_STREAMS)
+    )
+    recorder: Annotated[RecorderConfig, NoneToDict] = Field(
+        default_factory=RecorderConfig, description=DESC_RECORDER
+    )
+    still_image: Annotated[StillImageConfig, NoneToDict] = Field(
+        default_factory=StillImageConfig, description=DESC_STILL_IMAGE
+    )
+    storage: CameraStorageConfig | None = Field(
+        default=DEFAULT_STORAGE, description=DESC_STORAGE
+    )
