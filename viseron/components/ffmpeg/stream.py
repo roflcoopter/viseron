@@ -12,6 +12,8 @@ from typing import TYPE_CHECKING, Any, TypeAlias
 
 from viseron.const import (
     CAMERA_SEGMENT_DURATION,
+    DEFAULT_BIN_DIR,
+    ENV_BIN_DIR,
     ENV_CUDA_SUPPORTED,
     ENV_FFMPEG_BACKEND,
     ENV_JETSON_NANO,
@@ -226,8 +228,9 @@ class Stream:
         if not path:
             raise RuntimeError("FFmpeg path not set")
 
+        bin_dir = os.getenv(ENV_BIN_DIR, DEFAULT_BIN_DIR)
         try:
-            os.symlink(path, f"/home/abc/bin/{alias}")
+            os.symlink(path, os.path.join(bin_dir, alias))
         except FileExistsError:
             pass
 
