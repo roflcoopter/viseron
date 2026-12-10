@@ -15,7 +15,11 @@ from viseron.components.deepstack.const import (
     CONFIG_MIN_CONFIDENCE,
     CONFIG_PORT,
 )
-from viseron.components.deepstack.face_recognition import FaceRecognition, setup
+from viseron.components.deepstack.face_recognition import (
+    DeepstackFace,
+    FaceRecognition,
+    setup,
+)
 from viseron.domains.face_recognition.const import CONFIG_FACE_RECOGNITION_PATH
 
 from tests.common import MockCamera, MockComponent
@@ -94,3 +98,47 @@ def test_face_recognition_returns_after_deepstack_error(
 
     # Must log the error and return instead of raising UnboundLocalError
     face_recognition.face_recognition(post_processor_frame, detected_object)
+
+
+@pytest.fixture
+def mock_post():
+    """Fixture to patch requests.post with a successful JSON response."""
+    with patch("viseron.components.deepstack.face_recognition.requests.post") as post:
+        post.return_value.status_code = 200
+        post.return_value.json.return_value = {"success": True}
+        yield post
+
+
+@pytest.mark.parametrize(
+    ("data", "expected"),
+    [
+        pytest.param(None, {"api_key": "k1"}, id="no_data"),
+        pytest.param(
+            {"userid": "alice"}, {"userid": "alice", "api_key": "k1"}, id="with_data"
+        ),
+    ],
+)
+def test_post_request_sends_api_key(
+    mock_post: Mock, data: dict | None, expected: dict
+) -> None:
+    """Test that the api key is merged into the posted data."""
+    DeepstackFace.post_request("http://deepstack", api_key="k1", data=data)
+    assert mock_post.call_args.kwargs["data"] == expected
+
+
+def test_post_request_does_not_share_state_between_calls(mock_post: Mock) -> None:
+    """Test that data-less calls do not reuse a dict mutated by an earlier call."""
+    DeepstackFace.post_request("http://deepstack", api_key="k1")
+    first = mock_post.call_args.kwargs["data"]
+    DeepstackFace.post_request("http://deepstack", api_key="k2")
+    second = mock_post.call_args.kwargs["data"]
+    assert first is not second
+    assert first == {"api_key": "k1"}
+
+
+def test_post_request_does_not_mutate_caller_data(mock_post: Mock) -> None:
+    """Test that a caller-provided data dict is not modified."""
+    data = {"userid": "alice"}
+    DeepstackFace.post_request("http://deepstack", api_key="k1", data=data)
+    assert data == {"userid": "alice"}
+    assert mock_post.call_args.kwargs["data"] is not data
