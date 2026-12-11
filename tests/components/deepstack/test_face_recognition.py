@@ -100,6 +100,45 @@ def test_face_recognition_returns_after_deepstack_error(
     face_recognition.face_recognition(post_processor_frame, detected_object)
 
 
+@pytest.mark.parametrize(
+    ("userid", "callback", "coordinates_arg"),
+    [
+        pytest.param("alice", "known_face_found", 1, id="known"),
+        pytest.param("unknown", "unknown_face_found", 0, id="unknown"),
+    ],
+)
+def test_face_coordinates_offset_by_crop_origin(
+    face_recognition: FaceRecognition,
+    post_processor_frame: Mock,
+    detected_object: Mock,
+    userid: str,
+    callback: str,
+    coordinates_arg: int,
+) -> None:
+    """The detected face box is crop-local, so both corners are offset by the origin.
+
+    A prediction of (10, 10, 50, 50) inside the crop at (960, 432) must map to
+    (970, 442, 1010, 482), not to (970, 442, 1202, 590).
+    """
+    face_recognition._ds.recognize.return_value = [  # pylint: disable=protected-access
+        {
+            "userid": userid,
+            "confidence": 0.9,
+            "x_min": 10,
+            "y_min": 10,
+            "x_max": 50,
+            "y_max": 50,
+        }
+    ]
+    face_found = Mock()
+    setattr(face_recognition, callback, face_found)
+
+    face_recognition.face_recognition(post_processor_frame, detected_object)
+
+    face_found.assert_called_once()
+    assert face_found.call_args[0][coordinates_arg] == (970, 442, 1010, 482)
+
+
 @pytest.fixture
 def mock_post():
     """Fixture to patch requests.post with a successful JSON response."""
