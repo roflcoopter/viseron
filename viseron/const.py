@@ -12,6 +12,7 @@ SECRETS_PATH = f"{CONFIG_DIR}/secrets.yaml"
 STORAGE_PATH = f"{CONFIG_DIR}/.viseron"
 VISERON_LOG_PATH = f"{CONFIG_DIR}/viseron.log"
 TEMP_DIR = "/tmp/viseron"
+DEFAULT_BIN_DIR = "/home/abc/bin"
 DEFAULT_CONFIG = """# Thanks for trying out Viseron!
 # This is a small walkthrough of the configuration to get you started.
 # There are far more components and options available than what is listed here.
@@ -105,6 +106,7 @@ HLS_SKIP_BOUNDARY_TARGET_DURATIONS = 6
 
 
 # Environment variables
+ENV_BIN_DIR = "VISERON_BIN_DIR"
 ENV_CUDA_SUPPORTED = "VISERON_CUDA_SUPPORTED"
 ENV_VAAPI_SUPPORTED = "VISERON_VAAPI_SUPPORTED"
 ENV_OPENCL_SUPPORTED = "VISERON_OPENCL_SUPPORTED"
