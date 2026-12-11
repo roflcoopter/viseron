@@ -9,6 +9,7 @@ from unittest.mock import ANY, MagicMock, patch
 import pytest
 
 from viseron.components.ffmpeg.const import (
+    CAMERA_INPUT_ARGS as FFMPEG_CAMERA_INPUT_ARGS,
     CONFIG_PASSWORD,
     CONFIG_RECORDER,
     CONFIG_RECORDER_CODEC,
@@ -21,6 +22,7 @@ from viseron.components.ffmpeg.const import (
 )
 from viseron.components.ffmpeg.stream import FFprobe, Stream
 from viseron.const import (
+    CAMERA_INPUT_ARGS as DEFAULT_CAMERA_INPUT_ARGS,
     CAMERA_SEGMENT_DURATION,
     ENV_CUDA_SUPPORTED,
     ENV_JETSON_NANO,
@@ -129,7 +131,17 @@ SEGMENT_OUTPUT = [
     "/segments/index.m3u8",
 ]
 PREFIX = ["-hide_banner", "-loglevel", "error"]
-FRAME_OUTPUT = ["-vf", "transpose=1", "-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1"]
+FRAME_OUTPUT = [
+    "-vf",
+    "transpose=1",
+    "-fps_mode",
+    "passthrough",
+    "-f",
+    "rawvideo",
+    "-pix_fmt",
+    "nv12",
+    "pipe:1",
+]
 
 
 def _stream(config: CameraConfig) -> Stream:
@@ -546,6 +558,30 @@ class TestStream:
             CONFIG_RECORDER: {CONFIG_RECORDER_CODEC: UNDEFINED()},
         }
         assert stream.encoder_codec_args() == ["-c:v", "copy"]
+
+    @pytest.mark.parametrize(
+        "jetson_nano, expected_sync_args",
+        [
+            (False, ["-fps_mode", "passthrough"]),
+            (True, ["-vsync", "0"]),
+        ],
+    )
+    def test_output_args_fps_sync_mode(
+        self, monkeypatch, jetson_nano, expected_sync_args
+    ) -> None:
+        """Use -fps_mode passthrough in output_args except on Jetson Nano FFmpeg 4.x."""
+        assert "-vsync" not in DEFAULT_CAMERA_INPUT_ARGS
+        assert "-vsync" not in FFMPEG_CAMERA_INPUT_ARGS
+
+        if jetson_nano:
+            monkeypatch.setenv(ENV_JETSON_NANO, "true")
+        else:
+            monkeypatch.delenv(ENV_JETSON_NANO, raising=False)
+
+        stream = Stream.__new__(Stream)
+        stream._ffmpeg_backend = None
+        stream.pixel_format = "nv12"
+        assert stream.output_args[:2] == expected_sync_args
 
 
 @pytest.mark.parametrize(
