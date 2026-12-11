@@ -44,7 +44,7 @@
     "dayjs": "^1.11.23",
     "dompurify": "^3.4.17",
     "hls.js": "^1.7.4",
-    "http-proxy-middleware": "^4.2.1",
+    "http-proxy-middleware": "^4.2.2",
     "js-cookie": "^3.0.8",
     "js-yaml": "^5.5.0",
     "material-ui-popup-state": "^5.3.7",
