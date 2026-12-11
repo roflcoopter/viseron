@@ -7,6 +7,7 @@ import logging
 import multiprocessing as mp
 import os
 import pwd
+import sys
 from abc import ABC, abstractmethod
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Any
@@ -262,18 +263,24 @@ class DarknetDNN(BaseDarknet, SubProcessWorker):
     def spawn_subprocess(self) -> RestartablePopen:
         """Spawn subprocess."""
         return RestartablePopen(
-            (
-                "python3 -u viseron/components/darknet/darknet_subprocess.py "
-                f"--manager-port {self._server_port} "
-                f"--manager-authkey {self._authkey_store.authkey} "
-                f"--model-path={self._config[CONFIG_MODEL_PATH]} "
-                f"--model-config={self._config[CONFIG_MODEL_CONFIG]} "
-                f"--model-width={self.model_width} "
-                f"--model-height={self.model_height} "
-                f"--backend={self.dnn_preferable_backend} "
-                f"--target={self.dnn_preferable_target} "
-                f"--loglevel DEBUG"
-            ).split(" "),
+            [
+                sys.executable,
+                "-u",
+                "-m",
+                "viseron.components.darknet.darknet_subprocess",
+                "--manager-port",
+                str(self._server_port),
+                "--manager-authkey",
+                str(self._authkey_store.authkey),
+                f"--model-path={self._config[CONFIG_MODEL_PATH]}",
+                f"--model-config={self._config[CONFIG_MODEL_CONFIG]}",
+                f"--model-width={self.model_width}",
+                f"--model-height={self.model_height}",
+                f"--backend={self.dnn_preferable_backend}",
+                f"--target={self.dnn_preferable_target}",
+                "--loglevel",
+                "DEBUG",
+            ],
             name=self.subprocess_name,
             stdout=self._log_pipe,
             stderr=self._log_pipe,
