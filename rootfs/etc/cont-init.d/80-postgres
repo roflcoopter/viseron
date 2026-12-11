@@ -118,7 +118,7 @@ upgrade_db() {
     if ! s6-setuidgid postgres psql -d viseron -U temp -v ON_ERROR_STOP=1 \
       -c "ALTER ROLE \"${pg_ident}\" RENAME TO postgres;"; then
       log_error "Could not rename role \"${pg_ident}\" to postgres. Aborting upgrade to preserve data."
-      s6-setuidgid postgres psql -d viseron -U temp -c 'DROP ROLE "temp";'
+      s6-setuidgid postgres psql -d viseron -U "$pg_superuser_role" -c 'DROP ROLE "temp";'
       s6-setuidgid postgres "/usr/lib/postgresql/$old_version/bin/pg_ctl" -D "$PGDATA" -l "$PGDATA/logfile" stop
       rm -rf "$new_db_path"
       return 1
