@@ -121,7 +121,12 @@ def setup_viseron(vis: Viseron) -> None:
         vis.set_config(config)
         setup_components(vis, config)
 
-    vis.storage = vis.data[STORAGE_COMPONENT]
+    vis.storage = vis.data.get(STORAGE_COMPONENT)
+    if vis.storage is None:
+        LOGGER.error(
+            "Storage component could not be initialized. "
+            "Viseron will not function correctly."
+        )
     vis.start_event_writer()
 
     registry = vis.domain_registry
