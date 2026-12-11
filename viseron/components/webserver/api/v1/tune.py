@@ -228,7 +228,7 @@ class TuneAPIHandler(BaseAPIHandler):
         if not domain_config:
             return
 
-        # Check if all values are dict or list (potential camera configs)
+        # Check if all values are dict (potential camera configs)
         # and skip if any value is a primitive type or list (non-camera config)
         values = list(domain_config.values())
         if not values:
@@ -237,11 +237,7 @@ class TuneAPIHandler(BaseAPIHandler):
         # Skip if contains list values (like storage.recorder.tiers which is a list)
         # or if all values are primitives (string, int, bool, etc.)
         has_camera_like_structure = all(
-            isinstance(value, dict)
-            or (
-                isinstance(value, list) and len(value) > 0 and isinstance(value[0], str)
-            )
-            for value in values
+            isinstance(value, dict) for value in values
         )
 
         if has_camera_like_structure:
