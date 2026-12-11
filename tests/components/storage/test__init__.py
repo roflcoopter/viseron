@@ -50,6 +50,7 @@ from viseron.components.storage.models import Files
 from viseron.domains.camera.const import CONFIG_STORAGE
 from viseron.helpers.config_validation import validate_config
 from viseron.helpers.validators import UNDEFINED
+from viseron.viseron_types import SnapshotDomain
 
 from tests.common import MockCamera
 from tests.components.ffmpeg.common import camera_config
@@ -927,4 +928,112 @@ class TestStorage:
                         None,
                     ),
                 ]
+            )
+
+    @staticmethod
+    def _no_file_rows(get_session: Mock) -> None:
+        """Make the database lookup of search_file return no row."""
+        session = get_session.return_value.__enter__.return_value
+        session.execute.return_value.all.return_value = []
+
+    def _create_handlers_with_extra_face_tier(
+        self, storage: Storage, camera: MockCamera
+    ) -> None:
+        """Give face_recognition three tiers while the other domains keep two."""
+
+        def tier_handler_factory(*args: Any) -> Mock:
+            """Give each tier handler instance the tier it was created for."""
+            return Mock(tier=args[5])
+
+        for handler in storage._storage_mocks[  # type: ignore[attr-defined]
+            TIER_CATEGORY_SNAPSHOTS
+        ].values():
+            handler.side_effect = tier_handler_factory
+        tier_config = _storage_config(
+            {
+                CONFIG_SNAPSHOTS: {
+                    CONFIG_TIERS: [
+                        {CONFIG_PATH: "/snap1/"},
+                        {CONFIG_PATH: "/snap2/"},
+                    ],
+                    CONFIG_FACE_RECOGNITION: {
+                        CONFIG_TIERS: [
+                            {CONFIG_PATH: "/face1/"},
+                            {CONFIG_PATH: "/face2/"},
+                            {CONFIG_PATH: "/face3/"},
+                        ]
+                    },
+                },
+            }
+        )
+        with patch(
+            "viseron.components.storage._get_tier_config", return_value=tier_config
+        ):
+            storage.create_tier_handlers(camera)
+
+    def test_get_snapshots_path_domain_with_more_tiers(self, storage: Storage) -> None:
+        """A domain is allowed more tiers than the others, see SnapshotsConfig."""
+        camera = MockCamera()
+        self._create_handlers_with_extra_face_tier(storage, camera)
+
+        assert storage.get_snapshots_path(
+            camera, SnapshotDomain.FACE_RECOGNITION, all_tiers=True
+        ) == [
+            os.path.join(
+                path, TIER_CATEGORY_SNAPSHOTS, "face_recognition", camera.identifier
+            )
+            for path in ("/face1/", "/face2/", "/face3/")
+        ]
+        assert (
+            len(
+                storage.get_snapshots_path(
+                    camera, SnapshotDomain.OBJECT_DETECTOR, all_tiers=True
+                )
+            )
+            == 2
+        )
+
+    def test_search_file_domain_with_more_tiers(self, storage: Storage) -> None:
+        """Searching must skip the tier a domain does not have instead of raising."""
+        camera = MockCamera()
+        self._create_handlers_with_extra_face_tier(storage, camera)
+        # An object snapshot in the first tier, which is not in the second one either
+        path = os.path.join(
+            "/snap1",
+            TIER_CATEGORY_SNAPSHOTS,
+            "object_detector",
+            camera.identifier,
+            "a.jpg",
+        )
+        # A face snapshot in its last tier, which has no tier left to look in
+        face_path = os.path.join(
+            "/face3",
+            TIER_CATEGORY_SNAPSHOTS,
+            "face_recognition",
+            camera.identifier,
+            "a.jpg",
+        )
+
+        with (
+            patch.object(storage, "get_session") as get_session,
+            patch("os.path.exists", return_value=False),
+        ):
+            self._no_file_rows(get_session)
+            assert (
+                storage.search_file(
+                    camera.identifier,
+                    TIER_CATEGORY_SNAPSHOTS,
+                    TIER_SUBCATEGORY_OBJECT_DETECTOR,
+                    path,
+                )
+                is None
+            )
+            assert (
+                storage.search_file(
+                    camera.identifier,
+                    TIER_CATEGORY_SNAPSHOTS,
+                    TIER_SUBCATEGORY_FACE_RECOGNITION,
+                    face_path,
+                )
+                is None
             )
