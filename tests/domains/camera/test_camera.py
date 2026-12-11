@@ -12,8 +12,9 @@ import pytest
 from apscheduler.jobstores.base import JobLookupError
 
 from viseron.components.storage.models import TriggerTypes
-from viseron.domains.camera import AbstractCamera
-from viseron.domains.camera.const import DEFAULT_OUTPUT_FPS
+from viseron.domain_registry import DomainEntry
+from viseron.domains.camera import AbstractCamera, setup_failed
+from viseron.domains.camera.const import DEFAULT_LOOKBACK, DEFAULT_OUTPUT_FPS
 from viseron.domains.camera.entity.sensor import CameraNotificationsPausedSensor
 from viseron.domains.camera.shared_frames import SharedFrame
 from viseron.viseron_types import SnapshotDomain
@@ -22,6 +23,8 @@ if TYPE_CHECKING:
     from collections.abc import Callable
 
     import numpy.typing as npt
+
+    from tests.conftest import MockViseron
 
 
 RESOLUTION = (1920, 1080)
@@ -391,3 +394,66 @@ class TestNotificationsPause:
         assert camera.notifications_paused is False
         assert camera.notifications_paused_until is None
         assert _sensor_state(camera) == "off"
+
+
+@pytest.mark.parametrize(
+    ("camera_config", "name", "lookback"),
+    [
+        pytest.param(
+            {"name": "Front", "recorder": {"lookback": 10}}, "Front", 10, id="set"
+        ),
+        pytest.param({}, "test_camera", DEFAULT_LOOKBACK, id="nothing_set"),
+        pytest.param(None, "test_camera", DEFAULT_LOOKBACK, id="blank_camera"),
+        pytest.param("rtsp", "test_camera", DEFAULT_LOOKBACK, id="camera_not_a_map"),
+        pytest.param({"name": None}, "test_camera", DEFAULT_LOOKBACK, id="blank_name"),
+        pytest.param(
+            {"recorder": None}, "test_camera", DEFAULT_LOOKBACK, id="blank_recorder"
+        ),
+        pytest.param(
+            {"recorder": "off"},
+            "test_camera",
+            DEFAULT_LOOKBACK,
+            id="recorder_not_a_map",
+        ),
+        pytest.param(
+            {"recorder": {"lookback": None}},
+            "test_camera",
+            DEFAULT_LOOKBACK,
+            id="blank_lookback",
+        ),
+        pytest.param(
+            {"recorder": {"lookback": "soon"}},
+            "test_camera",
+            DEFAULT_LOOKBACK,
+            id="lookback_not_a_number",
+        ),
+        pytest.param(
+            {"recorder": {"lookback": -1}},
+            "test_camera",
+            DEFAULT_LOOKBACK,
+            id="lookback_negative",
+        ),
+        pytest.param(
+            {"recorder": {"schedule": "always"}},
+            "test_camera",
+            DEFAULT_LOOKBACK,
+            id="schedule_not_a_map",
+        ),
+    ],
+)
+def test_failed_camera_with_a_config_that_is_not_valid(
+    vis: MockViseron, camera_config: object, name: str, lookback: int
+) -> None:
+    """A failed camera gets the raw config, and must still expose its recordings."""
+    entry = DomainEntry(
+        component_name="ffmpeg",
+        component_path="viseron.components.ffmpeg",
+        domain="camera",
+        identifier="test_camera",
+        config={"test_camera": camera_config},
+    )
+
+    camera = setup_failed(vis, entry)
+
+    assert camera.name == name
+    assert camera.recorder.lookback == lookback

@@ -4,7 +4,16 @@ parameters:
     type: boolean
     default: false
 
-trigger: none
+trigger:
+  branches:
+    include:
+      - dev
+  paths:
+    include:
+      - docker/amd64/Dockerfile.base
+      - docker/amd64-cuda/Dockerfile.base
+      - docker/aarch64/Dockerfile.base
+      - docker/jetson-nano/Dockerfile.base
 pr: none
 
 pool:
@@ -17,8 +26,8 @@ resources:
       trigger:
         branches:
           - dev
-    - pipeline: viseronWheels
-      source: "Viseron Wheels"
+    - pipeline: viseronTools
+      source: "Viseron tools"
       trigger:
         branches:
           - dev

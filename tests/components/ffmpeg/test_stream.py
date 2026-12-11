@@ -3,46 +3,21 @@
 from __future__ import annotations
 
 from contextlib import nullcontext
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import ANY, MagicMock, patch
 
 import pytest
 
 from viseron.components.ffmpeg.const import (
-    CONFIG_AUDIO_CODEC,
-    CONFIG_CODEC,
-    CONFIG_FFMPEG_LOGLEVEL,
-    CONFIG_FFMPEG_RECOVERABLE_ERRORS,
-    CONFIG_FFPROBE_LOGLEVEL,
-    CONFIG_FPS,
-    CONFIG_HEIGHT,
-    CONFIG_HOST,
-    CONFIG_HWACCEL_ARGS,
-    CONFIG_INPUT_ARGS,
     CONFIG_PASSWORD,
-    CONFIG_PATH,
-    CONFIG_PIX_FMT,
-    CONFIG_PORT,
-    CONFIG_PROTOCOL,
     CONFIG_RECORDER,
-    CONFIG_RECORDER_AUDIO_CODEC,
     CONFIG_RECORDER_CODEC,
-    CONFIG_RTSP_TRANSPORT,
     CONFIG_STREAM_FORMAT,
-    CONFIG_SUBSTREAM,
     CONFIG_USERNAME,
-    CONFIG_WIDTH,
-    DEFAULT_AUDIO_CODEC,
     DEFAULT_CODEC,
-    DEFAULT_FPS,
-    DEFAULT_HEIGHT,
     DEFAULT_PASSWORD,
-    DEFAULT_PROTOCOL,
     DEFAULT_RECORDER_AUDIO_CODEC,
-    DEFAULT_RTSP_TRANSPORT,
-    DEFAULT_STREAM_FORMAT,
     DEFAULT_USERNAME,
-    DEFAULT_WIDTH,
 )
 from viseron.components.ffmpeg.stream import FFprobe, Stream
 from viseron.const import (
@@ -56,54 +31,126 @@ from viseron.exceptions import StreamInformationError
 from viseron.helpers.validators import UNDEFINED
 
 from tests.common import MockCamera
+from tests.components.ffmpeg.common import camera_config
 
-CONFIG: dict[str, Any] = {
-    CONFIG_HOST: "test_host",
-    CONFIG_PORT: 1234,
-    CONFIG_PATH: "/",
-    CONFIG_USERNAME: "test_username",
-    CONFIG_PASSWORD: "test_password",
-    CONFIG_PROTOCOL: DEFAULT_PROTOCOL,
-    CONFIG_STREAM_FORMAT: DEFAULT_STREAM_FORMAT,
-    CONFIG_FFMPEG_RECOVERABLE_ERRORS: [],
-    CONFIG_FFMPEG_LOGLEVEL: "info",
-    CONFIG_FFPROBE_LOGLEVEL: "info",
-    CONFIG_WIDTH: DEFAULT_WIDTH,
-    CONFIG_HEIGHT: DEFAULT_HEIGHT,
-    CONFIG_FPS: DEFAULT_FPS,
-    CONFIG_CODEC: DEFAULT_CODEC,
-    CONFIG_AUDIO_CODEC: DEFAULT_AUDIO_CODEC,
-    CONFIG_PIX_FMT: "yuv420p",
-    CONFIG_RECORDER: {},
+if TYPE_CHECKING:
+    from contextlib import AbstractContextManager
+
+    from viseron.components.ffmpeg.config import CameraConfig
+
+CREDENTIALS = {"username": "test_username", "password": "test_password"}
+
+CONFIG = camera_config(**CREDENTIALS, pix_fmt="yuv420p")
+
+CONFIG_WITH_SUBSTREAM = camera_config(
+    **CREDENTIALS,
+    pix_fmt="yuv420p",
+    substream={
+        "port": 1234,
+        "path": "/",
+        "width": 1921,
+        "height": 1081,
+        "fps": 31,
+        "codec": "h265",
+        "pix_fmt": "yuv420p",
+    },
+)
+
+# Everything is set, so FFprobe is not needed to build the commands
+COMPLETE_STREAM: dict[str, Any] = {
+    "path": "/main",
+    "port": 554,
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "codec": "h264",
+    "audio_codec": "aac",
+    "input_args": ["-input_arg"],
+    "hwaccel_args": ["-hwaccel_arg"],
+    "rtsp_transport": "udp",
 }
 
-CONFIG_WITH_SUBSTREAM: dict[str, Any] = {
-    **CONFIG,
-    CONFIG_SUBSTREAM: {
-        CONFIG_PROTOCOL: DEFAULT_PROTOCOL,
-        CONFIG_STREAM_FORMAT: DEFAULT_STREAM_FORMAT,
-        CONFIG_PORT: 1234,
-        CONFIG_PATH: "/",
-        CONFIG_WIDTH: 1921,
-        CONFIG_HEIGHT: 1081,
-        CONFIG_FPS: 31,
-        CONFIG_CODEC: "h265",
-        CONFIG_AUDIO_CODEC: DEFAULT_AUDIO_CODEC,
-        CONFIG_PIX_FMT: "yuv420p",
+COMMAND_CAMERA: dict[str, Any] = {
+    **COMPLETE_STREAM,
+    **CREDENTIALS,
+    "global_args": ["-hide_banner"],
+    "video_filters": ["transpose=1"],
+    "recorder": {
+        "codec": "libx264",
+        "audio_codec": "mp3",
+        "video_filters": ["hflip", "vflip"],
+        "audio_filters": ["volume=2"],
+        "output_args": ["-output_arg"],
     },
 }
+
+COMMAND_SUBSTREAM: dict[str, Any] = {
+    **COMPLETE_STREAM,
+    "path": "/sub",
+    "width": 640,
+    "height": 360,
+}
+
+MAIN_INPUT = [
+    "-input_arg",
+    "-hwaccel_arg",
+    "-c:v",
+    "h264",
+    "-rtsp_transport",
+    "udp",
+    "-i",
+    "rtsp://test_username:test_password@test_host:554/main",
+]
+SUB_INPUT = [*MAIN_INPUT[:-1], "rtsp://test_username:test_password@test_host:554/sub"]
+SEGMENT_OUTPUT = [
+    "-f",
+    "hls",
+    "-hls_time",
+    str(CAMERA_SEGMENT_DURATION),
+    "-hls_segment_type",
+    "fmp4",
+    "-hls_list_size",
+    "10",
+    "-hls_flags",
+    "program_date_time+delete_segments",
+    "-strftime",
+    "1",
+    "-hls_segment_filename",
+    "/segments/%s.m4s",
+    "-c:v",
+    "libx264",
+    "-vf",
+    "hflip,vflip",
+    "-c:a",
+    "mp3",
+    "-af",
+    "volume=2",
+    "-output_arg",
+    "/segments/index.m3u8",
+]
+PREFIX = ["-hide_banner", "-loglevel", "error"]
+FRAME_OUTPUT = ["-vf", "transpose=1", "-f", "rawvideo", "-pix_fmt", "nv12", "pipe:1"]
+
+
+def _stream(config: CameraConfig) -> Stream:
+    """Return a stream of a camera with the config, without touching the system."""
+    camera = MockCamera(identifier="cam", config=config)
+    camera.temp_segments_folder = "/segments"
+    with patch.object(Stream, "create_symlink", MagicMock()):
+        return Stream(config, camera, "cam")
 
 
 class TestStream:
     """Test the Stream class."""
 
     @pytest.mark.parametrize(
-        "config, stream_information, expected_width, expected_height, "
-        "expected_fps, raises",
+        "config, stream_information, expected_probes, expected_width, "
+        "expected_height, expected_fps, raises",
         [
             (
                 CONFIG,
                 (1920, 1080, 30, "h264", "aac"),
+                1,
                 1920,
                 1080,
                 30,
@@ -112,6 +159,7 @@ class TestStream:
             (
                 CONFIG_WITH_SUBSTREAM,
                 (1920, 1080, 30, "h264", "aac"),
+                2,
                 1921,
                 1081,
                 31,
@@ -120,6 +168,7 @@ class TestStream:
             (
                 CONFIG,
                 (1920, 1080, 30, "h264", "pcm_alaw"),
+                1,
                 1920,
                 1080,
                 30,
@@ -128,6 +177,7 @@ class TestStream:
             (
                 CONFIG,
                 (None, 1080, 30, "h264", "mp4"),
+                1,
                 1920,
                 1080,
                 30,
@@ -137,12 +187,13 @@ class TestStream:
     )
     def test_init(
         self,
-        config,
-        stream_information,
-        expected_width,
-        expected_height,
-        expected_fps,
-        raises,
+        config: CameraConfig,
+        stream_information: tuple,
+        expected_probes: int,
+        expected_width: int,
+        expected_height: int,
+        expected_fps: int,
+        raises: AbstractContextManager,
     ) -> None:
         """Test that the stream is correctly initialized."""
         mocked_camera = MockCamera(identifier="test_camera_identifier")
@@ -156,9 +207,7 @@ class TestStream:
             patch.object(Stream, "create_symlink", MagicMock()),
         ):
             stream = Stream(config, mocked_camera, "test_camera_identifier")
-            assert mock_stream_information.call_count == (
-                2 if config.get(CONFIG_SUBSTREAM) else 1
-            )
+            assert mock_stream_information.call_count == expected_probes
             assert stream._camera == mocked_camera
             assert stream.width == expected_width
             assert stream.height == expected_height
@@ -176,12 +225,16 @@ class TestStream:
         ],
     )
     def test_get_decoder_codec(
-        self, monkeypatch, config_codec, stream_codec, device_env, expected_cmd
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        config_codec: str,
+        stream_codec: str,
+        device_env: str | None,
+        expected_cmd: list[str],
     ) -> None:
         """Test that the correct codec is returned."""
         mocked_camera = MockCamera(identifier="test_camera_identifier")
-        config = CONFIG
-        config[CONFIG_CODEC] = config_codec
+        config = camera_config(codec=config_codec)
 
         if device_env:
             monkeypatch.setenv(device_env, "true")
@@ -206,12 +259,14 @@ class TestStream:
         ],
     )
     def test_get_encoder_audio_codec(
-        self, config_audio_codec, stream_audio_codec, expected_audio_cmd
+        self,
+        config_audio_codec: str | None,
+        stream_audio_codec: str | None,
+        expected_audio_cmd: list[str],
     ) -> None:
         """Test that the correct audio codec is returned."""
         mocked_camera = MockCamera(identifier="test_camera_identifier")
-        config = CONFIG
-        config[CONFIG_RECORDER][CONFIG_RECORDER_AUDIO_CODEC] = config_audio_codec
+        config = camera_config(recorder={"audio_codec": config_audio_codec})
 
         with patch.object(
             Stream, "__init__", MagicMock(spec=Stream, return_value=None)
@@ -235,19 +290,27 @@ class TestStream:
             (DEFAULT_USERNAME, DEFAULT_PASSWORD, "rtsp://test_host:1234/"),
         ],
     )
-    def test_get_stream_url(self, username, password, expected_url) -> None:
+    def test_get_stream_url(
+        self, username: str | None, password: str | None, expected_url: str
+    ) -> None:
         """Test that the correct stream url is returned."""
-        mocked_camera = MockCamera(identifier="test_camera_identifier")
-        config = dict(CONFIG)
-        config[CONFIG_USERNAME] = username
-        config[CONFIG_PASSWORD] = password
+        config = camera_config(username=username, password=password)
+        stream = Stream.__new__(Stream)
+        stream._config = config
+        assert stream.get_stream_url(config) == expected_url
 
-        with patch.object(
-            Stream, "__init__", MagicMock(spec=Stream, return_value=None)
-        ):
-            stream = Stream(CONFIG, mocked_camera, "test_camera_identifier")
-            stream._config = config
-            assert stream.get_stream_url(config) == expected_url
+    def test_get_stream_url_with_a_dict_config(self) -> None:
+        """The GStreamer camera passes a dict, where the password is a string."""
+        config = {
+            **CONFIG.model_dump(),
+            CONFIG_USERNAME: "test_username",
+            CONFIG_PASSWORD: "p@ss",
+        }
+        stream = Stream.__new__(Stream)
+        stream._config = config
+        assert stream.get_stream_url(config) == (
+            "rtsp://test_username:p%40ss@test_host:1234/"
+        )
 
     @pytest.mark.parametrize(
         "stream_format, jetson_nano, expected_timeout_option",
@@ -259,16 +322,14 @@ class TestStream:
         ],
     )
     def test_stream_command_jetson_nano_timeout_option(
-        self, monkeypatch, stream_format, jetson_nano, expected_timeout_option
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        stream_format: str,
+        jetson_nano: bool,
+        expected_timeout_option: list[str],
     ) -> None:
         """Test stream-format timeout options on Jetson Nano."""
-        config = {
-            **CONFIG,
-            CONFIG_STREAM_FORMAT: stream_format,
-            CONFIG_INPUT_ARGS: None,
-            CONFIG_HWACCEL_ARGS: [],
-            CONFIG_RTSP_TRANSPORT: DEFAULT_RTSP_TRANSPORT,
-        }
+        config = camera_config(stream_format=stream_format, hwaccel_args=[])
 
         if jetson_nano:
             monkeypatch.setenv(ENV_JETSON_NANO, "true")
@@ -298,12 +359,10 @@ class TestStream:
             assert "-stimeout" not in result
             assert "-timeout" not in result
 
-    def test_get_stream_information(self):
+    def test_get_stream_information(self) -> None:
         """Test that the correct stream information is returned."""
         mocked_camera = MockCamera(identifier="test_camera_identifier")
         config = CONFIG
-        config[CONFIG_CODEC] = DEFAULT_CODEC
-        config[CONFIG_AUDIO_CODEC] = DEFAULT_AUDIO_CODEC
 
         with (
             patch.object(Stream, "__init__", MagicMock(spec=Stream, return_value=None)),
@@ -336,12 +395,10 @@ class TestStream:
                 "test_stream_url", ANY
             )
 
-    def test_get_stream_information_missing_parameters(self):
+    def test_get_stream_information_missing_parameters(self) -> None:
         """Test that StreamInformationError is raised when parameters are missing."""
         mocked_camera = MockCamera(identifier="test_camera_identifier")
         config = CONFIG
-        config[CONFIG_CODEC] = DEFAULT_CODEC
-        config[CONFIG_AUDIO_CODEC] = DEFAULT_AUDIO_CODEC
 
         with (
             patch.object(Stream, "__init__", MagicMock(spec=Stream, return_value=None)),
@@ -376,16 +433,20 @@ class TestStream:
         [
             ("mjpeg", None, "h264", ["-tune", "zerolatency"]),
             ("mjpeg", None, "hevc", []),
-            ("mjpeg", None, UNDEFINED, ["-tune", "zerolatency"]),
+            ("mjpeg", None, None, ["-tune", "zerolatency"]),
             ("rtsp", "mjpeg", "libx264", ["-tune", "zerolatency"]),
             ("rtsp", "mjpeg", "hevc", []),
-            ("rtsp", "mjpeg", UNDEFINED, ["-tune", "zerolatency"]),
-            ("rtsp", "h264", UNDEFINED, []),
-            ("rtmp", "h264", UNDEFINED, []),
+            ("rtsp", "mjpeg", None, ["-tune", "zerolatency"]),
+            ("rtsp", "h264", None, []),
+            ("rtmp", "h264", None, []),
         ],
     )
     def test_encoder_tuning_args(
-        self, stream_format, stream_codec, recorder_codec, expected_args
+        self,
+        stream_format: str,
+        stream_codec: str | None,
+        recorder_codec: str | None,
+        expected_args: list[str],
     ) -> None:
         """Test that encoder tuning args are only added for MJPEG streams."""
         with patch.object(
@@ -393,12 +454,9 @@ class TestStream:
         ):
             stream = Stream.__new__(Stream)
             stream._mainstream = MagicMock(codec=stream_codec)
-            stream._config = {
-                CONFIG_STREAM_FORMAT: stream_format,
-                CONFIG_RECORDER: {
-                    CONFIG_RECORDER_CODEC: recorder_codec,
-                },
-            }
+            stream._config = camera_config(
+                stream_format=stream_format, recorder={"codec": recorder_codec}
+            )
             mock_logger = MagicMock()
             stream._logger = mock_logger
             result = stream.encoder_tuning_args()
@@ -428,7 +486,7 @@ class TestStream:
         ],
     )
     def test_force_keyframe_args(
-        self, stream_format, stream_codec, expected_args
+        self, stream_format: str, stream_codec: str | None, expected_args: list[str]
     ) -> None:
         """Test that force keyframe args are only added for MJPEG streams."""
         with patch.object(
@@ -436,24 +494,23 @@ class TestStream:
         ):
             stream = Stream.__new__(Stream)
             stream._mainstream = MagicMock(codec=stream_codec)
-            stream._config = {
-                CONFIG_STREAM_FORMAT: stream_format,
-            }
+            stream._config = camera_config(stream_format=stream_format)
             result = stream.force_keyframe_args()
             assert result == expected_args
 
     @pytest.mark.parametrize(
         "recorder_codec, stream_format, stream_codec, expected_cmd",
         [
-            # MJPEG transport with no user-set codec should auto-convert to h264
-            (UNDEFINED, "mjpeg", None, ["-c:v", "h264"]),
+            # MJPEG transport with no user-set codec should auto-convert to h264.
+            # None is a codec that is not set.
+            (None, "mjpeg", None, ["-c:v", "h264"]),
             # Browser-incompatible source codecs should auto-convert to h264
-            (UNDEFINED, "rtsp", "mjpeg", ["-c:v", "h264"]),
-            (UNDEFINED, "rtsp", "mpeg4", ["-c:v", "h264"]),
-            (UNDEFINED, "rtmp", "mp4v", ["-c:v", "h264"]),
+            (None, "rtsp", "mjpeg", ["-c:v", "h264"]),
+            (None, "rtsp", "mpeg4", ["-c:v", "h264"]),
+            (None, "rtmp", "mp4v", ["-c:v", "h264"]),
             # Browser-compatible source codecs should be copied
-            (UNDEFINED, "rtsp", "h264", ["-c:v", "copy"]),
-            (UNDEFINED, "rtmp", "hevc", ["-c:v", "copy"]),
+            (None, "rtsp", "h264", ["-c:v", "copy"]),
+            (None, "rtmp", "hevc", ["-c:v", "copy"]),
             # User-set codec should always take precedence
             ("libx264", "mjpeg", None, ["-c:v", "libx264"]),
             ("h264_nvenc", "rtsp", "mjpeg", ["-c:v", "h264_nvenc"]),
@@ -462,7 +519,11 @@ class TestStream:
         ],
     )
     def test_get_encoder_codec(
-        self, recorder_codec, stream_format, stream_codec, expected_cmd
+        self,
+        recorder_codec: str | None,
+        stream_format: str,
+        stream_codec: str | None,
+        expected_cmd: list[str],
     ) -> None:
         """Test that the correct encoder codec is returned."""
         with patch.object(
@@ -471,10 +532,94 @@ class TestStream:
             stream = Stream.__new__(Stream)
             stream._logger = MagicMock()
             stream._mainstream = MagicMock(codec=stream_codec)
-            stream._config = {
-                CONFIG_STREAM_FORMAT: stream_format,
-                CONFIG_RECORDER: {
-                    CONFIG_RECORDER_CODEC: recorder_codec,
-                },
-            }
+            stream._config = camera_config(
+                stream_format=stream_format, recorder={"codec": recorder_codec}
+            )
             assert stream.encoder_codec_args() == expected_cmd
+
+    def test_get_encoder_codec_undefined(self) -> None:
+        """The GStreamer camera passes UNDEFINED for a codec that is not set."""
+        stream = Stream.__new__(Stream)
+        stream._mainstream = MagicMock(codec="h264")
+        stream._config = {
+            CONFIG_STREAM_FORMAT: "rtsp",
+            CONFIG_RECORDER: {CONFIG_RECORDER_CODEC: UNDEFINED()},
+        }
+        assert stream.encoder_codec_args() == ["-c:v", "copy"]
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected_command"),
+    [
+        pytest.param(
+            {},
+            [
+                "ffmpeg_cam",
+                *PREFIX,
+                *MAIN_INPUT,
+                *SEGMENT_OUTPUT,
+                *FRAME_OUTPUT,
+            ],
+            id="mainstream",
+        ),
+        pytest.param(
+            {"substream": COMMAND_SUBSTREAM},
+            ["ffmpeg_cam", *PREFIX, *SUB_INPUT, *FRAME_OUTPUT],
+            id="substream",
+        ),
+        pytest.param(
+            {"raw_command": "ffmpeg -i main pipe:1"},
+            ["ffmpeg", "-i", "main", "pipe:1"],
+            id="raw_command",
+        ),
+        pytest.param(
+            {"substream": {**COMMAND_SUBSTREAM, "raw_command": "ffmpeg -i sub"}},
+            ["ffmpeg", "-i", "sub"],
+            id="substream_raw_command",
+        ),
+    ],
+)
+def test_build_command(keys: dict[str, Any], expected_command: list[str]) -> None:
+    """The command that reads frames is built from the config of the camera."""
+    stream = _stream(camera_config(**{**COMMAND_CAMERA, **keys}))
+    assert stream.build_command() == expected_command
+
+
+@pytest.mark.parametrize(
+    ("keys", "expected_command"),
+    [
+        pytest.param(
+            {},
+            ["ffmpeg_cam_seg", *PREFIX, *MAIN_INPUT, *SEGMENT_OUTPUT],
+            id="mainstream",
+        ),
+        pytest.param(
+            {"raw_command": "ffmpeg -i main"},
+            ["ffmpeg", "-i", "main"],
+            id="raw_command",
+        ),
+    ],
+)
+def test_build_segment_command(
+    keys: dict[str, Any], expected_command: list[str]
+) -> None:
+    """The command that writes segments reads the mainstream."""
+    stream = _stream(
+        camera_config(**COMMAND_CAMERA, substream=COMMAND_SUBSTREAM, **keys)
+    )
+    assert stream.build_segment_command() == expected_command
+
+
+def test_ffprobe_command() -> None:
+    """The FFprobe command takes its loglevel and transport from the config."""
+    config = camera_config(ffprobe_loglevel="info", rtsp_transport="udp")
+    with (
+        patch("viseron.components.ffmpeg.stream.LogPipe"),
+        patch("viseron.components.ffmpeg.stream.RestartablePopen") as popen,
+    ):
+        popen.return_value.communicate.return_value = (b"{}", None)
+        FFprobe(config, "cam", 1).run_ffprobe("rtsp://camera", config)
+
+    command = popen.call_args.args[0]
+    assert command[command.index("-loglevel") + 1] == "info"
+    assert command[-3:] == ["-rtsp_transport", "udp", "rtsp://camera"]
