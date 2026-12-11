@@ -725,6 +725,14 @@ async def export_snapshot(connection: WebSocketHandler, message) -> None:
                     WS_ERROR_NOT_FOUND,
                     f"Snapshot with id {message['snapshot_id']} not found.",
                 )
+            if event.snapshot_path is None:
+                # Motion events are inserted without a frame (e.g. MQTT motion
+                # events), so there is no snapshot file to export.
+                return error_message(
+                    message["command_id"],
+                    WS_ERROR_NOT_FOUND,
+                    f"Snapshot with id {message['snapshot_id']} not found.",
+                )
 
         create_directory(DOWNLOAD_PATH)
         time_string = (event.created_at + get_utc_offset()).strftime(
