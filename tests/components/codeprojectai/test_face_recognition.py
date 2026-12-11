@@ -72,47 +72,76 @@ def post_processor_frame():
     )
 
 
-@pytest.fixture
-def detected_object():
-    """Fixture to provide a mocked DetectedObject.
-
-    Relative (0.5, 0.4, 0.6, 0.5) on a 1920x1080 frame resolves to the absolute
-    crop (960, 432, 1152, 540).
-    """
-    return Mock(rel_x1=0.5, rel_y1=0.4, rel_x2=0.6, rel_y2=0.5)
-
-
 def test_setup(vis: Viseron, config):
     """Test the setup function of the CodeProject.AI face recognizer."""
     with patch("viseron.components.codeprojectai.face_recognition.FaceRecognition"):
         assert cpai_setup(vis, config, CAMERA_IDENTIFIER) is True
 
 
-def test_known_face_offsets_far_corner_by_crop_origin(
-    face_recognition, post_processor_frame, detected_object
-):
-    """The detected face box is crop-local, so both corners are offset by the origin.
+@pytest.mark.parametrize(
+    ("rel_coords", "prediction", "expected"),
+    [
+        pytest.param(
+            # Absolute crop (960, 432, 1152, 540), 192x108, padded 42px top/bottom
+            (0.5, 0.4, 0.6, 0.5),
+            (10, 52, 50, 92),
+            (970, 442, 1010, 482),
+            id="wide_crop",
+        ),
+        pytest.param(
+            # Absolute crop (960, 216, 1152, 864), 192x648, padded 228px left/right
+            (0.5, 0.2, 0.6, 0.8),
+            (238, 10, 278, 50),
+            (970, 226, 1010, 266),
+            id="tall_crop",
+        ),
+    ],
+)
+@pytest.mark.parametrize(
+    ("userid", "callback", "coordinates_arg"),
+    [
+        pytest.param("alice", "known_face_found", 1, id="known"),
+        pytest.param("unknown", "unknown_face_found", 0, id="unknown"),
+    ],
+)
+def test_face_coordinates_mapped_from_letterboxed_crop(
+    face_recognition: FaceRecognition,
+    post_processor_frame: Mock,
+    rel_coords: tuple[float, float, float, float],
+    prediction: tuple[int, int, int, int],
+    expected: tuple[int, int, int, int],
+    userid: str,
+    callback: str,
+    coordinates_arg: int,
+) -> None:
+    """Predictions are in the letterboxed crop, so padding and crop origin apply.
 
-    A prediction of (10, 10, 50, 50) inside the crop at (960, 432) must map to
-    (970, 442, 1010, 482), not to (970, 442, 1202, 590).
+    Each prediction is the crop-local face (10, 10, 50, 50) shifted by the
+    letterbox padding.
     """
     face_recognition._cpai.recognize.return_value = {  # pylint: disable=protected-access
         "success": True,
         "predictions": [
             {
-                "userid": "alice",
+                "userid": userid,
                 "confidence": 0.9,
-                "x_min": 10,
-                "y_min": 10,
-                "x_max": 50,
-                "y_max": 50,
+                "x_min": prediction[0],
+                "y_min": prediction[1],
+                "x_max": prediction[2],
+                "y_max": prediction[3],
             }
         ],
     }
-    known_face_found = Mock()
-    face_recognition.known_face_found = known_face_found
+    face_found = Mock()
+    setattr(face_recognition, callback, face_found)
+    detected_object = Mock(
+        rel_x1=rel_coords[0],
+        rel_y1=rel_coords[1],
+        rel_x2=rel_coords[2],
+        rel_y2=rel_coords[3],
+    )
 
     face_recognition.face_recognition(post_processor_frame, detected_object)
 
-    known_face_found.assert_called_once()
-    assert known_face_found.call_args[0][1] == (970, 442, 1010, 482)
+    face_found.assert_called_once()
+    assert face_found.call_args[0][coordinates_arg] == expected

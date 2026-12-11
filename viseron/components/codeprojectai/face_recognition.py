@@ -15,6 +15,7 @@ from viseron.domains.face_recognition import AbstractFaceRecognition
 from viseron.domains.face_recognition.const import CONFIG_FACE_RECOGNITION_PATH
 from viseron.helpers import (
     calculate_absolute_coords,
+    convert_letterboxed_bbox,
     get_image_files_in_folder,
     letterbox_resize,
 )
@@ -77,7 +78,7 @@ class FaceRecognition(AbstractFaceRecognition):
             self._camera.resolution,
         )
         cropped_frame = post_processor_frame.frame[y1:y2, x1:x2].copy()
-        width, height, _ = cropped_frame.shape
+        height, width, _ = cropped_frame.shape
         max_dimension = max(width, height)
         cropped_frame = letterbox_resize(cropped_frame, max_dimension, max_dimension)
 
@@ -94,27 +95,37 @@ class FaceRecognition(AbstractFaceRecognition):
             return
 
         for detection in result["predictions"]:
+            # The crop was letterboxed, so undo the padding before adding the origin
+            crop_x1, crop_y1, crop_x2, crop_y2 = convert_letterboxed_bbox(
+                width,
+                height,
+                max_dimension,
+                max_dimension,
+                (
+                    detection["x_min"],
+                    detection["y_min"],
+                    detection["x_max"],
+                    detection["y_max"],
+                ),
+                return_absolute=True,
+            )
+            coordinates = (
+                crop_x1 + x1,
+                crop_y1 + y1,
+                crop_x2 + x1,
+                crop_y2 + y1,
+            )
             if detection["userid"] != "unknown":
                 self._logger.debug(f"Face found: {detection}")
                 self.known_face_found(
                     detection["userid"],
-                    (
-                        detection["x_min"] + x1,
-                        detection["y_min"] + y1,
-                        detection["x_max"] + x1,
-                        detection["y_max"] + y1,
-                    ),
+                    coordinates,
                     post_processor_frame.shared_frame,
                     confidence=detection["confidence"],
                 )
             else:
                 self.unknown_face_found(
-                    (
-                        detection["x_min"] + x1,
-                        detection["y_min"] + y1,
-                        detection["x_max"] + x1,
-                        detection["y_max"] + y1,
-                    ),
+                    coordinates,
                     post_processor_frame.shared_frame,
                     confidence=detection["confidence"],
                 )
