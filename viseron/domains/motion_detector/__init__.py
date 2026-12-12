@@ -25,9 +25,11 @@ from viseron.domains.camera.const import (
 )
 from viseron.domains.camera.events import EventCameraEventData
 from viseron.domains.motion_detector.binary_sensor import MotionDetectionBinarySensor
+
 from viseron.domains.motion_detector.const import (
     CONFIG_AREA,
     CONFIG_CAMERAS,
+    CONFIG_CONSECUTIVE_FRAMES,
     CONFIG_COORDINATES,
     CONFIG_FPS,
     CONFIG_HEIGHT,
@@ -39,6 +41,7 @@ from viseron.domains.motion_detector.const import (
     CONFIG_TRIGGER_RECORDER,
     CONFIG_WIDTH,
     DEFAULT_AREA,
+    DEFAULT_CONSECUTIVE_FRAMES,
     DEFAULT_FPS,
     DEFAULT_HEIGHT,
     DEFAULT_MASK,
@@ -50,6 +53,7 @@ from viseron.domains.motion_detector.const import (
     DEPRECATED_TRIGGER_RECORDER,
     DESC_AREA,
     DESC_CAMERAS,
+    DESC_CONSECUTIVE_FRAMES,
     DESC_COORDINATES,
     DESC_FPS,
     DESC_HEIGHT,
@@ -336,6 +340,11 @@ CAMERA_SCHEMA_SCANNER = CAMERA_SCHEMA.extend(
         vol.Optional(
             CONFIG_AREA, default=DEFAULT_AREA, description=DESC_AREA
         ): FLOAT_MIN_ZERO_MAX_ONE,
+        vol.Optional(
+            CONFIG_CONSECUTIVE_FRAMES,
+            default=DEFAULT_CONSECUTIVE_FRAMES,
+            description=DESC_CONSECUTIVE_FRAMES,
+        ): vol.All(int, vol.Range(min=1)),
         vol.Optional(CONFIG_WIDTH, default=DEFAULT_WIDTH, description=DESC_WIDTH): int,
         vol.Optional(
             CONFIG_HEIGHT, default=DEFAULT_HEIGHT, description=DESC_HEIGHT
@@ -367,6 +376,10 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
             config[CONFIG_CAMERAS][camera_identifier][CONFIG_WIDTH],
             config[CONFIG_CAMERAS][camera_identifier][CONFIG_HEIGHT],
         )
+        self._consecutive_frames = config[CONFIG_CAMERAS][camera_identifier][
+            CONFIG_CONSECUTIVE_FRAMES
+        ]
+        self._consecutive_motion_frames = 0
 
         self._mask = None
         if config[CONFIG_CAMERAS][camera_identifier][CONFIG_MASK]:
@@ -416,13 +429,25 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
     def _filter_motion(self, shared_frame: SharedFrame, contours: Contours) -> None:
         """Filter motion."""
         self._logger.debug("Max motion area: %s", contours.max_area)
+
+        motion_detected = (
+            contours.max_area
+            > self._config[CONFIG_CAMERAS][self._camera.identifier][CONFIG_AREA]
+        )
+
+        if motion_detected:
+            self._consecutive_motion_frames += 1
+        else:
+            self._consecutive_motion_frames = 0
+
+        consecutive_motion_detected = (
+            self._consecutive_motion_frames >= self._consecutive_frames
+        )
+
         self._motion_detected_setter(
-            bool(
-                contours.max_area
-                > self._config[CONFIG_CAMERAS][self._camera.identifier][CONFIG_AREA]
-            ),
-            shared_frame,
-            contours,
+            consecutive_motion_detected,
+            shared_frame if consecutive_motion_detected else None,
+            contours if consecutive_motion_detected else None,
         )
 
     def _get_decoded_frame_rgb(self, shared_frame) -> np.ndarray:
@@ -483,6 +508,7 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
     def handle_stop_scan(self, event_data: Event[EventScanFrames]) -> None:
         """Handle event when stopping frame scans."""
         if event_data.data.scan is False:
+            self._consecutive_motion_frames = 0
             self._motion_detected_setter(False, None, None)
 
     def result_failed_callback(self):
