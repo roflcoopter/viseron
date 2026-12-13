@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, ClassVar
+from threading import Event, Timer as RealTimer
 from unittest.mock import MagicMock, call, patch
 
 import numpy as np
@@ -15,7 +16,10 @@ from viseron.domains.image_classification import (
     AbstractImageClassification,
     ImageClassificationResult,
 )
-from viseron.domains.image_classification.const import CONFIG_EXPIRE_AFTER
+from viseron.domains.image_classification.const import (
+    CONFIG_EXPIRE_AFTER,
+    EVENT_IMAGE_CLASSIFICATION_EXPIRED,
+)
 from viseron.domains.post_processor import PostProcessorFrame
 from viseron.domains.post_processor.const import (
     CONFIG_CAMERAS,
@@ -120,8 +124,103 @@ def _post_processor_frame(shared_frame: SharedFrame | None) -> PostProcessorFram
     )
 
 
+class ControlledTimer(RealTimer):
+    """Real timer with a short interval whose callback parks on a hold gate."""
+
+    instances: ClassVar[list[ControlledTimer]] = []
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(0.05, *args[1:], **kwargs)
+        self.daemon = True
+        self.pre_gate = Event()
+        self.hold = Event()
+        self._wrapped_function = self.function
+        self.function = self._gated_function
+        self.instances.append(self)
+
+    def _gated_function(self, *args, **kwargs):
+        self.pre_gate.set()
+        self.hold.wait(timeout=5)
+        return self._wrapped_function(*args, **kwargs)
+
+    def release(self) -> None:
+        """Let the parked callback proceed to completion."""
+        self.hold.set()
+        self.join(timeout=5)
+
+
 class TestAbstractImageClassification:
     """Test AbstractImageClassification."""
+
+    def test_stale_expiry_does_not_expire_newer_result(
+        self,
+        post_processor: ConcreteImageClassification,
+        mock_camera: MockCamera,  # noqa: ARG002  # pylint: disable=unused-argument
+        mock_shared_frame: SharedFrame,
+        vis: MockViseron,
+    ) -> None:
+        """A timer firing after a new classification must not expire the new result.
+
+        Timer.cancel() cannot stop a callback that is already running, so the
+        stale expiry must recognize it no longer belongs to the stored timer.
+        """
+        post_processor._config[CONFIG_EXPIRE_AFTER] = 60  # noqa: SLF001
+        try:
+            with (
+                patch("viseron.domains.image_classification.Timer", ControlledTimer),
+                patch.object(post_processor, "_insert_result"),
+                patch.object(
+                    post_processor, "_save_snapshot", return_value=SNAPSHOT_PATH
+                ),
+            ):
+                first_result = [
+                    ImageClassificationResult(CAMERA_IDENTIFIER, "package", 0.87)
+                ]
+                post_processor.set_result(first_result)
+                post_processor.process(_post_processor_frame(mock_shared_frame))
+
+                # The first expiry timer fires and parks inside the callback.
+                first_timer = ControlledTimer.instances[0]
+                assert first_timer.pre_gate.wait(timeout=5)
+
+                # A new classification replaces the stored timer - but the
+                # stale callback is already running.
+                post_processor.set_result(
+                    [ImageClassificationResult(CAMERA_IDENTIFIER, "person", 0.4)]
+                )
+                post_processor.process(_post_processor_frame(mock_shared_frame))
+
+                # The stale callback must not expire the new result.
+                first_timer.release()
+                assert not [
+                    c
+                    for c in vis.dispatch_event.call_args_list
+                    if c.args[0]
+                    == EVENT_IMAGE_CLASSIFICATION_EXPIRED.format(
+                        camera_identifier=CAMERA_IDENTIFIER, result=first_result
+                    )
+                ]
+
+                # The second result's timer expires normally.
+                second_timer = ControlledTimer.instances[1]
+                assert second_timer.pre_gate.wait(timeout=5)
+                second_timer.release()
+                assert (
+                    len(
+                        [
+                            c
+                            for c in vis.dispatch_event.call_args_list
+                            if c.args[0]
+                            == EVENT_IMAGE_CLASSIFICATION_EXPIRED.format(
+                                camera_identifier=CAMERA_IDENTIFIER,
+                                result=post_processor._result,  # noqa: SLF001
+                            )
+                        ]
+                    )
+                    == 1
+                )
+        finally:
+            ControlledTimer.instances.clear()
 
     def test_process_inserts_one_result_per_classification(
         self,

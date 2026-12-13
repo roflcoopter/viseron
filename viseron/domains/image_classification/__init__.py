@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from abc import abstractmethod
 from dataclasses import dataclass
+import threading
 from threading import Timer
 from typing import TYPE_CHECKING, Any
 
@@ -121,7 +122,18 @@ class AbstractImageClassification(AbstractPostProcessor):
             self._expire_timer.start()
 
     def expire_result(self, result: ImageClassificationResult) -> None:
-        """Expire result after a given number of seconds."""
+        """Expire result after a given number of seconds.
+
+        The timer may fire after a new classification was already processed -
+        cancel() cannot stop a callback that is already running - so only
+        expire while the stored timer is still the calling one, like the
+        face_recognition domain does.
+        """
+        if self._expire_timer is not threading.current_thread():
+            self._logger.debug(
+                "Not expiring image classification result, classified again"
+            )
+            return
         self._logger.debug(f"Expiring image classification result {result}")
         self._vis.dispatch_event(
             EVENT_IMAGE_CLASSIFICATION_EXPIRED.format(
