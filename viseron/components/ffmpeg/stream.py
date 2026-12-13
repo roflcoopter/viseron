@@ -688,6 +688,11 @@ class FFprobe:
             denominator = int(video_stream["avg_frame_rate"].split("/")[1])
         except KeyError:
             return (width, height, fps, codec, audio_codec)
+        except (ValueError, IndexError):
+            # ffprobe reports "N/A" (or a bare numerator) when the frame rate is
+            # unknown; keep fps at 0 like the "0/0" case instead of crashing
+            numerator = 0
+            denominator = 0
 
         try:
             fps = int(numerator / denominator)
