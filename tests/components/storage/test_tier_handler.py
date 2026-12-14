@@ -57,7 +57,7 @@ from viseron.components.storage.tier_handler import (
     handle_file,
     move_file,
 )
-from viseron.components.storage.util import EventFileCreated
+from viseron.components.storage.util import EventFileCreated, RequestedFilesCount
 from viseron.domains.camera.const import (
     CONFIG_CONTINUOUS_RECORDING,
     CONFIG_LOOKBACK,
@@ -1428,3 +1428,37 @@ def test_create_dataitem_schedule_from_a_camera_model(
         )
         is active
     )
+
+
+@patch("viseron.components.storage.tier_handler.delete_file")
+def test_handle_file_skips_recently_requested_file(
+    mock_delete_file: Mock, vis: MockViseron
+) -> None:
+    """A file a client requested is skipped, whatever tier it currently sits in.
+
+    TieredFileHandler registers the basename of the requested file, and
+    handle_file is given the path the file has in its current tier.
+    """
+    file = "/tmp/tier1/file1"
+    tier_1 = Tier(path="/tmp/tier1")
+    session = MagicMock()
+    logger = MagicMock()
+    storage = MagicMock()
+    requested = RequestedFilesCount()
+    storage.camera_requested_files_count = {"test": requested}
+    with requested(os.path.basename(file)):
+        handle_file(
+            vis,
+            session,
+            storage,
+            "test",
+            0,
+            TIER_CATEGORY_RECORDER,
+            TIER_SUBCATEGORY_SEGMENTS,
+            tier_1,
+            None,
+            file,
+            "/tmp/tier1/",
+            logger,
+        )
+    mock_delete_file.assert_not_called()
