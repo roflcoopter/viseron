@@ -18,10 +18,12 @@ from viseron.components.ffmpeg.const import (
     DEFAULT_PASSWORD,
     DEFAULT_RECORDER_AUDIO_CODEC,
     DEFAULT_USERNAME,
+    ENV_FFMPEG_PATH,
 )
 from viseron.components.ffmpeg.stream import FFprobe, Stream
 from viseron.const import (
     CAMERA_SEGMENT_DURATION,
+    ENV_BIN_DIR,
     ENV_CUDA_SUPPORTED,
     ENV_JETSON_NANO,
     ENV_RASPBERRYPI3,
@@ -546,6 +548,25 @@ class TestStream:
             CONFIG_RECORDER: {CONFIG_RECORDER_CODEC: UNDEFINED()},
         }
         assert stream.encoder_codec_args() == ["-c:v", "copy"]
+
+    @pytest.mark.parametrize(
+        "bin_dir, expected_dest",
+        [
+            (None, "/home/abc/bin/ffmpeg_cam"),
+            ("/custom/bin", "/custom/bin/ffmpeg_cam"),
+        ],
+    )
+    def test_create_symlink(self, monkeypatch, bin_dir, expected_dest) -> None:
+        """Test that FFmpeg symlink uses default bin dir or VISERON_BIN_DIR."""
+        monkeypatch.setenv(ENV_FFMPEG_PATH, "/usr/bin/ffmpeg")
+        if bin_dir is None:
+            monkeypatch.delenv(ENV_BIN_DIR, raising=False)
+        else:
+            monkeypatch.setenv(ENV_BIN_DIR, bin_dir)
+
+        with patch("viseron.components.ffmpeg.stream.os.symlink") as mock_symlink:
+            Stream.create_symlink("ffmpeg_cam")
+            mock_symlink.assert_called_once_with("/usr/bin/ffmpeg", expected_dest)
 
 
 @pytest.mark.parametrize(
