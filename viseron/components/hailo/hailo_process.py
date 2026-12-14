@@ -12,8 +12,14 @@ from functools import partial
 from typing import TYPE_CHECKING
 
 import numpy as np
-from hailo_platform import HEF, FormatType, HailoSchedulingAlgorithm, VDevice
-from hailo_platform.pyhailort.pyhailort import AsyncInferJob, FormatOrder
+
+try:
+    from hailo_platform import HEF, FormatType, HailoSchedulingAlgorithm, VDevice
+    from hailo_platform.pyhailort.pyhailort import FormatOrder
+
+    HAS_HAILO_PLATFORM = True
+except ModuleNotFoundError:
+    HAS_HAILO_PLATFORM = False
 
 from viseron.components.hailo.utils import (
     LOGGER as UTILS_LOGGER,
@@ -23,6 +29,8 @@ from viseron.helpers.child_process_worker import ChildProcessWork
 
 if TYPE_CHECKING:
     from multiprocessing.synchronize import Event
+
+    from hailo_platform.pyhailort.pyhailort import AsyncInferJob
 
 LOGGER = logging.getLogger(__name__)
 
