@@ -96,8 +96,6 @@ CAMERA_INPUT_ARGS = [
     "+genpts",
     "-use_wallclock_as_timestamps",
     "1",
-    "-vsync",
-    "0",
 ]
 CAMERA_SEGMENT_DURATION = 5
 # CAN-SKIP-UNTIL must be at least six target durations per the specs
