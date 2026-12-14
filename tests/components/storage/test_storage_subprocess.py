@@ -1,13 +1,16 @@
 """Test the storage subprocess helpers."""
 
 import datetime
+import sys
 from queue import Empty, Queue
+from unittest.mock import MagicMock, patch
 
 import pytest
 
 from viseron.components.storage.storage_subprocess import (
     DataItem,
     DedupCheckQueue,
+    TierCheckWorker,
 )
 
 
@@ -147,3 +150,51 @@ class TestDedupCheckQueue:
 
         with pytest.raises(Empty):
             queue.get(timeout=0.01)
+
+
+class TestTierCheckWorker:
+    """Test TierCheckWorker."""
+
+    @pytest.mark.parametrize(
+        ("cpulimit", "expected_cpulimit_args"),
+        [
+            pytest.param(50, ["--cpulimit", "50"], id="with_cpulimit"),
+            pytest.param(None, [], id="without_cpulimit"),
+        ],
+    )
+    def test_spawn_subprocess(
+        self, cpulimit: int | None, expected_cpulimit_args: list[str]
+    ) -> None:
+        """Subprocess invokes sys.executable -m and handles optional cpulimit."""
+        worker = TierCheckWorker.__new__(TierCheckWorker)
+        worker._server_port = 12345
+        worker._authkey_store = MagicMock(authkey="secret")
+        worker._cpulimit = cpulimit
+        worker._workers = 4
+        worker._log_pipe = MagicMock()
+
+        with (
+            patch.object(
+                TierCheckWorker, "subprocess_name", "viseron.storage.tier_check"
+            ),
+            patch(
+                "viseron.components.storage.storage_subprocess.RestartablePopen"
+            ) as mock_popen,
+        ):
+            worker.spawn_subprocess()
+
+        assert mock_popen.call_args.args[0] == [
+            sys.executable,
+            "-u",
+            "-m",
+            "viseron.components.storage.storage_subprocess",
+            "--manager-port",
+            "12345",
+            "--manager-authkey",
+            "secret",
+            *expected_cpulimit_args,
+            "--workers",
+            "4",
+            "--loglevel",
+            "DEBUG",
+        ]

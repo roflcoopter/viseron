@@ -202,15 +202,21 @@ class TierCheckWorker(SubProcessWorker):
 
     def spawn_subprocess(self) -> RestartablePopen:
         """Spawn subprocess."""
+        cmd = [
+            sys.executable,
+            "-u",
+            "-m",
+            "viseron.components.storage.storage_subprocess",
+            "--manager-port",
+            str(self._server_port),
+            "--manager-authkey",
+            str(self._authkey_store.authkey),
+        ]
+        if self._cpulimit is not None:
+            cmd.extend(["--cpulimit", str(self._cpulimit)])
+        cmd.extend(["--workers", str(self._workers), "--loglevel", "DEBUG"])
         return RestartablePopen(
-            (
-                "python3 -u viseron/components/storage/storage_subprocess.py "
-                f"--manager-port {self._server_port} "
-                f"--manager-authkey {self._authkey_store.authkey} "
-                f"--cpulimit {self._cpulimit} "
-                f"--workers {self._workers} "
-                f"--loglevel DEBUG"
-            ).split(" "),
+            cmd,
             name=self.subprocess_name,
             stdout=self._log_pipe,
             stderr=self._log_pipe,

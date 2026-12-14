@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sys
 from queue import Empty
 from unittest.mock import MagicMock, patch
 
@@ -71,3 +72,34 @@ def test_dnn_detect_does_not_block_without_result(
 
     assert result == expected
     result_queue.get.assert_called_once_with(timeout=3)
+
+
+def test_dnn_spawn_subprocess_uses_sys_executable() -> None:
+    """DarknetDNN subprocess must invoke sys.executable -m and preserve spaces."""
+    worker = DarknetDNN.__new__(DarknetDNN)
+    worker._server_port = 12345
+    worker._authkey_store = MagicMock(authkey="secret")
+    worker._config = {
+        CONFIG_MODEL_PATH: "/models/my model.weights",
+        CONFIG_MODEL_CONFIG: "/models/my model.cfg",
+    }
+    worker._model_width = 416
+    worker._model_height = 416
+    worker._log_pipe = MagicMock()
+
+    with (
+        patch.object(DarknetDNN, "subprocess_name", "viseron.darknet.dnn"),
+        patch.object(DarknetDNN, "dnn_preferable_backend", 0),
+        patch.object(DarknetDNN, "dnn_preferable_target", 0),
+        patch("viseron.components.darknet.RestartablePopen") as mock_popen,
+    ):
+        worker.spawn_subprocess()
+
+    cmd = mock_popen.call_args.args[0]
+    assert cmd[:4] == [
+        sys.executable,
+        "-u",
+        "-m",
+        "viseron.components.darknet.darknet_subprocess",
+    ]
+    assert "--model-path=/models/my model.weights" in cmd
