@@ -1,10 +1,8 @@
-
 """Tests for the Logger API handler."""
 
 from __future__ import annotations
 
 import datetime
-import os
 import time
 from zoneinfo import ZoneInfo
 
@@ -23,14 +21,8 @@ def test_parse_log_line_handles_dst_correctly(monkeypatch):
     time.tzset()
 
     try:
-        winter_line = (
-            "2024-01-15 12:00:00.000 [INFO    ] "
-            "[test] - Winter log"
-        )
-        summer_line = (
-            "2024-07-15 12:00:00.000 [INFO    ] "
-            "[test] - Summer log"
-        )
+        winter_line = "2024-01-15 12:00:00.000 [INFO    ] [test] - Winter log"
+        summer_line = "2024-07-15 12:00:00.000 [INFO    ] [test] - Summer log"
 
         winter_result = _parse_log_line(winter_line, 0)
         summer_result = _parse_log_line(summer_line, 1)

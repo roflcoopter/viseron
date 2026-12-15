@@ -1,3 +1,5 @@
+"""Logger API handler."""
+
 from __future__ import annotations
 
 import datetime
@@ -6,7 +8,7 @@ import os
 import re
 from typing import Any
 
-import voluptuous as vol 
+import voluptuous as vol
 
 from viseron.components.logger.const import (
     COMPONENT as LOGGER_COMPONENT,
