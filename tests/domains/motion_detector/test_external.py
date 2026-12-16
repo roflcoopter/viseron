@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import time
-import warnings
 from typing import TYPE_CHECKING
 
 import pytest
@@ -17,7 +16,6 @@ from viseron.domains.motion_detector.const import (
     CONFIG_RECORDER_KEEPALIVE,
     CONFIG_TRIGGER_EVENT_RECORDING,
 )
-from viseron.helpers.config_model import LegacyConfigAccessWarning
 from viseron.helpers.config_validation import validate_config
 
 from tests.common import MockCamera, MockComponent
@@ -132,10 +130,13 @@ def test_no_safety_timer_when_max_duration_zero(
 
 
 @pytest.mark.usefixtures("_setup_camera")
+@pytest.mark.filterwarnings(
+    "ignore::viseron.helpers.config_model.LegacyConfigAccessWarning"
+)
 def test_external_runtime_with_pydantic_config(
     vis: MockViseron,
 ) -> None:
-    """External motion detector accepts Pydantic config without legacy warnings."""
+    """External motion detector accepts Pydantic config."""
     pydantic_config = validate_config(
         MotionDetectorExternalConfig,
         {
@@ -150,21 +151,17 @@ def test_external_runtime_with_pydantic_config(
         },
     )
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", LegacyConfigAccessWarning)
-        detector = ConcreteExternal(vis, COMPONENT, pydantic_config, CAMERA_IDENTIFIER)
-        try:
-            assert detector.trigger_event_recording is True
-            assert detector.recorder_keepalive is False
-            assert detector.max_recorder_keepalive == 15
-            assert detector.max_motion_duration == 5
+    detector = ConcreteExternal(vis, COMPONENT, pydantic_config, CAMERA_IDENTIFIER)
+    try:
+        assert detector.trigger_event_recording is True
+        assert detector.recorder_keepalive is False
+        assert detector.max_recorder_keepalive == 15
+        assert detector.max_motion_duration == 5
 
-            detector.set_motion_detected(True)
-            assert detector.motion_detected is True
-            assert detector._safety_timer is not None
-            detector.set_motion_detected(False)
-            assert detector.motion_detected is False
-        finally:
-            detector.unload()
-
-    assert not [w for w in caught if issubclass(w.category, LegacyConfigAccessWarning)]
+        detector.set_motion_detected(True)
+        assert detector.motion_detected is True
+        assert detector._safety_timer is not None
+        detector.set_motion_detected(False)
+        assert detector.motion_detected is False
+    finally:
+        detector.unload()

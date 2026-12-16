@@ -25,7 +25,6 @@ from .const import (
     DEFAULT_RECORDER_KEEPALIVE,
     DEFAULT_TRIGGER_EVENT_RECORDING,
     DEFAULT_WIDTH,
-    DEPRECATED_TRIGGER_RECORDER,
     DESC_AREA,
     DESC_CAMERAS,
     DESC_COORDINATES,
@@ -52,7 +51,7 @@ class MotionDetectorCameraConfig(ConfigModel):
 
     trigger_recorder: bool | None = Field(
         default=None,
-        deprecated=DEPRECATED_TRIGGER_RECORDER,
+        deprecated="Use 'trigger_event_recording' instead.",
         description=DESC_TRIGGER_RECORDER,
     )
     trigger_event_recording: bool = Field(

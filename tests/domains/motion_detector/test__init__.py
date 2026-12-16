@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import warnings
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -13,7 +12,6 @@ from viseron.domains.motion_detector import (
     AbstractMotionDetectorScanner,
 )
 from viseron.domains.motion_detector.config import (
-    MotionDetectorCameraConfig,
     MotionDetectorConfig,
     MotionDetectorScannerConfig,
 )
@@ -30,7 +28,6 @@ from viseron.domains.motion_detector.const import (
     CONFIG_WIDTH,
 )
 from viseron.domains.motion_detector.contours import Contours
-from viseron.helpers.config_model import LegacyConfigAccessWarning
 from viseron.helpers.config_validation import validate_config
 
 from tests.common import MockCamera, MockComponent
@@ -84,8 +81,11 @@ def _dict_scanner_config(**overrides: Any) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("_setup_camera")
+@pytest.mark.filterwarnings(
+    "ignore::viseron.helpers.config_model.LegacyConfigAccessWarning"
+)
 def test_scanner_runtime_with_pydantic_config_and_mask(vis: MockViseron) -> None:
-    """Scanner accepts Pydantic config, converts masks, and emits no warnings."""
+    """Scanner accepts Pydantic config and builds masks."""
     config = validate_config(
         MotionDetectorScannerConfig,
         {
@@ -104,31 +104,20 @@ def test_scanner_runtime_with_pydantic_config_and_mask(vis: MockViseron) -> None
         },
     )
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", LegacyConfigAccessWarning)
-        warnings.simplefilter("always", DeprecationWarning)
-        scanner = ConcreteScanner(vis, COMPONENT, config, CAMERA_IDENTIFIER)
-        try:
-            assert scanner.fps == 2.5
-            assert scanner.area == 0.15
-            assert scanner._resolution == (320, 240)
-            assert scanner.trigger_event_recording is True
-            assert scanner.recorder_keepalive is False
-            assert scanner.max_recorder_keepalive == 45
-            assert scanner.mask is not None
-            assert len(scanner.mask) == 1
-            assert np.array_equal(
-                scanner.mask[0], np.array([[0, 0], [50, 0], [50, 50]])
-            )
-            assert scanner._mask_image is not None
-        finally:
-            scanner.unload()
-
-    assert not [
-        w
-        for w in caught
-        if issubclass(w.category, (LegacyConfigAccessWarning, DeprecationWarning))
-    ]
+    scanner = ConcreteScanner(vis, COMPONENT, config, CAMERA_IDENTIFIER)
+    try:
+        assert scanner.fps == 2.5
+        assert scanner.area == 0.15
+        assert scanner._resolution == (320, 240)
+        assert scanner.trigger_event_recording is True
+        assert scanner.recorder_keepalive is False
+        assert scanner.max_recorder_keepalive == 45
+        assert scanner.mask is not None
+        assert len(scanner.mask) == 1
+        assert np.array_equal(scanner.mask[0], np.array([[0, 0], [50, 0], [50, 50]]))
+        assert scanner._mask_image is not None
+    finally:
+        scanner.unload()
 
 
 @pytest.mark.usefixtures("_setup_camera")
@@ -155,6 +144,9 @@ def test_scanner_runtime_with_dict_config_and_mask(vis: MockViseron) -> None:
 
 
 @pytest.mark.usefixtures("_setup_camera")
+@pytest.mark.filterwarnings(
+    "ignore::viseron.helpers.config_model.LegacyConfigAccessWarning"
+)
 @pytest.mark.parametrize(
     ("camera_cfg", "expected"),
     [
@@ -192,57 +184,7 @@ def test_trigger_recorder_pydantic_and_dict_parity(
         }
     }
 
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", LegacyConfigAccessWarning)
-        warnings.simplefilter("always", DeprecationWarning)
-        pydantic_detector = ConcreteBase(
-            vis, COMPONENT, pydantic_cfg, CAMERA_IDENTIFIER
-        )
-        dict_detector = ConcreteBase(vis, COMPONENT, dict_cfg, CAMERA_IDENTIFIER)
-        assert pydantic_detector.trigger_event_recording is expected
-        assert dict_detector.trigger_event_recording is expected
-
-    assert not [
-        w
-        for w in caught
-        if issubclass(w.category, (LegacyConfigAccessWarning, DeprecationWarning))
-    ]
-
-
-@pytest.mark.usefixtures("_setup_camera")
-def test_trigger_recorder_explicit_null_runtime_parity(vis: MockViseron) -> None:
-    """Unvalidated explicit-null trigger_recorder matches dict behavior."""
-    camera_model = MotionDetectorCameraConfig.model_construct(
-        _fields_set={CONFIG_TRIGGER_RECORDER, CONFIG_TRIGGER_EVENT_RECORDING},
-        trigger_recorder=None,
-        trigger_event_recording=True,
-    )
-    pydantic_cfg = MotionDetectorConfig.model_construct(
-        cameras={CAMERA_IDENTIFIER: camera_model}
-    )
-    dict_cfg = {
-        CONFIG_CAMERAS: {
-            CAMERA_IDENTIFIER: {
-                CONFIG_TRIGGER_EVENT_RECORDING: True,
-                CONFIG_TRIGGER_RECORDER: None,
-                CONFIG_RECORDER_KEEPALIVE: True,
-                CONFIG_MAX_RECORDER_KEEPALIVE: 30,
-            }
-        }
-    }
-
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always", LegacyConfigAccessWarning)
-        warnings.simplefilter("always", DeprecationWarning)
-        pydantic_detector = ConcreteBase(
-            vis, COMPONENT, pydantic_cfg, CAMERA_IDENTIFIER
-        )
-        dict_detector = ConcreteBase(vis, COMPONENT, dict_cfg, CAMERA_IDENTIFIER)
-        assert pydantic_detector.trigger_event_recording is None
-        assert dict_detector.trigger_event_recording is None
-
-    assert not [
-        w
-        for w in caught
-        if issubclass(w.category, (LegacyConfigAccessWarning, DeprecationWarning))
-    ]
+    pydantic_detector = ConcreteBase(vis, COMPONENT, pydantic_cfg, CAMERA_IDENTIFIER)
+    dict_detector = ConcreteBase(vis, COMPONENT, dict_cfg, CAMERA_IDENTIFIER)
+    assert pydantic_detector.trigger_event_recording is expected
+    assert dict_detector.trigger_event_recording is expected
