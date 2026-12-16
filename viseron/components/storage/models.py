@@ -6,7 +6,7 @@ import datetime
 from collections.abc import Callable
 from dataclasses import dataclass
 from enum import Enum
-from typing import Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from sqlalchemy import (
     BigInteger,
@@ -15,17 +15,22 @@ from sqlalchemy import (
     Float,
     Index,
     Integer,
+    Interval,
     Label,
     LargeBinary,
     Sequence,
     String,
+    bindparam,
     text,
     types,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import DeclarativeBase, Mapped, Session, mapped_column
-from sqlalchemy.sql import expression
+from sqlalchemy.sql import expression, operators
+
+if TYPE_CHECKING:
+    from sqlalchemy.sql.operators import OperatorType
 
 ColumnMeta = dict[str, str]
 
@@ -78,6 +83,23 @@ class UTCDateTime(types.TypeDecorator):
             return (self.expr + text(f"interval '{offset_str}'")).label(
                 "local_timestamp"
             )
+
+        def operate(
+            self, op: OperatorType, *other: Any, **kwargs: Any
+        ) -> ColumnElement[Any]:
+            """Bind timedelta operands as SQL Interval for psycopg v3 compatibility."""
+            if (
+                op in (operators.add, operators.sub)
+                and other
+                and isinstance(other[0], datetime.timedelta)
+            ):
+                return super().operate(
+                    op,
+                    bindparam(None, other[0], type_=Interval()),
+                    *other[1:],
+                    **kwargs,
+                )
+            return super().operate(op, *other, **kwargs)
 
     comparator_factory = Comparator
 
