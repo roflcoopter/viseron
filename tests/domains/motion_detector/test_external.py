@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING
 import pytest
 
 from viseron.domains.motion_detector import AbstractMotionDetectorExternal
+from viseron.domains.motion_detector.config import MotionDetectorExternalConfig
 from viseron.domains.motion_detector.const import (
     CONFIG_CAMERAS,
     CONFIG_MAX_MOTION_DURATION,
@@ -15,6 +16,7 @@ from viseron.domains.motion_detector.const import (
     CONFIG_RECORDER_KEEPALIVE,
     CONFIG_TRIGGER_EVENT_RECORDING,
 )
+from viseron.helpers.config_validation import validate_config
 
 from tests.common import MockCamera, MockComponent
 
@@ -125,3 +127,41 @@ def test_no_safety_timer_when_max_duration_zero(
     )
     detector.set_motion_detected(True)
     assert detector._safety_timer is None
+
+
+@pytest.mark.usefixtures("_setup_camera")
+@pytest.mark.filterwarnings(
+    "ignore::viseron.helpers.config_model.LegacyConfigAccessWarning"
+)
+def test_external_runtime_with_pydantic_config(
+    vis: MockViseron,
+) -> None:
+    """External motion detector accepts Pydantic config."""
+    pydantic_config = validate_config(
+        MotionDetectorExternalConfig,
+        {
+            CONFIG_CAMERAS: {
+                CAMERA_IDENTIFIER: {
+                    CONFIG_TRIGGER_EVENT_RECORDING: True,
+                    CONFIG_RECORDER_KEEPALIVE: False,
+                    CONFIG_MAX_RECORDER_KEEPALIVE: 15,
+                    CONFIG_MAX_MOTION_DURATION: 5,
+                }
+            }
+        },
+    )
+
+    detector = ConcreteExternal(vis, COMPONENT, pydantic_config, CAMERA_IDENTIFIER)
+    try:
+        assert detector.trigger_event_recording is True
+        assert detector.recorder_keepalive is False
+        assert detector.max_recorder_keepalive == 15
+        assert detector.max_motion_duration == 5
+
+        detector.set_motion_detected(True)
+        assert detector.motion_detected is True
+        assert detector._safety_timer is not None
+        detector.set_motion_detected(False)
+        assert detector.motion_detected is False
+    finally:
+        detector.unload()
