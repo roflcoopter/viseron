@@ -364,45 +364,49 @@ class EventsAPIHandler(BaseAPIHandler):
         camera_identifiers: list[str],
     ) -> dict[str, dict[str, Any]]:
         with get_session() as session:
+            motion_date = func.date(Motion.start_time + self.utc_offset)
             stmt = (
                 select(
-                    func.date(Motion.start_time + self.utc_offset),
+                    motion_date,
                     func.count(),
                 )
                 .where(Motion.camera_identifier.in_(camera_identifiers))
-                .group_by(func.date(Motion.start_time + self.utc_offset))
+                .group_by(motion_date)
             )
             motion_events = session.execute(stmt).all()
 
+            recording_date = func.date(Recordings.start_time + self.utc_offset)
             stmt = (
                 select(
-                    func.date(Recordings.start_time + self.utc_offset),
+                    recording_date,
                     func.count(),
                 )
                 .where(Recordings.camera_identifier.in_(camera_identifiers))
-                .group_by(func.date(Recordings.start_time + self.utc_offset))
+                .group_by(recording_date)
             )
             recording_events = session.execute(stmt).all()
 
+            object_date = func.date(Objects.created_at + self.utc_offset)
             stmt = (
                 select(
-                    func.date(Objects.created_at + self.utc_offset),
+                    object_date,
                     func.count(),
                 )
                 .where(Objects.camera_identifier.in_(camera_identifiers))
-                .group_by(func.date(Objects.created_at + self.utc_offset))
+                .group_by(object_date)
             )
             object_events = session.execute(stmt).all()
 
+            pp_date = func.date(PostProcessorResults.created_at + self.utc_offset)
             stmt_pp = (
                 select(
-                    func.date(PostProcessorResults.created_at + self.utc_offset),
+                    pp_date,
                     PostProcessorResults.domain,
                     func.count(),
                 )
                 .where(PostProcessorResults.camera_identifier.in_(camera_identifiers))
                 .group_by(
-                    func.date(PostProcessorResults.created_at + self.utc_offset),
+                    pp_date,
                     PostProcessorResults.domain,
                 )
             )
@@ -528,14 +532,13 @@ def _get_timespans_per_day(
     utc_offset: datetime.timedelta,
 ) -> list[str]:
     """Get the dates with timespans available for multiple cameras."""
+    local_date = func.date(Files.created_at + utc_offset)
     with get_session() as session:
         stmt = (
-            select(
-                func.date(Files.created_at + utc_offset),
-            )
+            select(local_date)
             .where(Files.camera_identifier.in_(camera_identifiers))
-            .group_by(func.date(Files.created_at + utc_offset))
-            .order_by(func.date(Files.created_at + utc_offset))
+            .group_by(local_date)
+            .order_by(local_date)
         )
         dates = session.execute(stmt).all()
     return [str(d[0]) for d in dates]
