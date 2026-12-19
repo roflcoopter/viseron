@@ -198,7 +198,10 @@ class CameraAPIHandler(BaseAPIHandler):
             if camera.still_image[CONFIG_USE_LAST_SNAPSHOT_ON_ERROR]:
                 jpg = CameraAPIHandler.camera_snapshots.get(camera_identifier, None)
         else:
-            if camera.still_image[CONFIG_USE_LAST_SNAPSHOT_ON_ERROR]:
+            # only cache a real frame: _snapshot_from_url returns None on a
+            # transient still-image error, and caching it would overwrite the
+            # last good frame this option is meant to fall back to
+            if jpg and camera.still_image[CONFIG_USE_LAST_SNAPSHOT_ON_ERROR]:
                 CameraAPIHandler.camera_snapshots[camera_identifier] = jpg
 
         if jpg is None:
