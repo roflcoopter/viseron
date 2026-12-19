@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import logging
+import multiprocessing
 import os
 import pickle
 import tempfile
 from typing import TYPE_CHECKING
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 from apscheduler.triggers.cron import CronTrigger
@@ -103,6 +104,30 @@ def test_no_paths_without_cameras() -> None:
     vis.get_registered_identifiers.side_effect = DomainNotRegisteredError("camera")
     job = OrphanedFilesCleanup(vis, _storage(), CronTrigger(hour=0))
     assert job._get_paths() == []
+
+
+def test_run_clears_the_running_flag_when_the_paths_cannot_be_resolved() -> None:
+    """A failed run must not leave the job believing that it is still running."""
+    storage = _storage()
+    storage.get_snapshots_path.side_effect = KeyError("motion_detector")
+    # The job only needs an event factory here, and forkserver does not exist everywhere
+    spawn_context = multiprocessing.get_context("spawn")
+    with patch(
+        "viseron.components.storage.jobs.get_child_process_context",
+        return_value=spawn_context,
+    ):
+        job = OrphanedFilesCleanup(_vis(), storage, CronTrigger(hour=0))
+
+        with pytest.raises(KeyError):
+            job.run()
+
+        assert job.running is False
+
+        # The next run starts a child process again instead of returning right away
+        storage.get_snapshots_path.side_effect = None
+        with patch("viseron.components.storage.jobs.RestartableProcess") as process:
+            job.run()
+        process.return_value.start.assert_called_once()
 
 
 def test_run_executes_the_job_in_a_child_process(storage_dir: str) -> None:
