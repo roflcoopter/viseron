@@ -910,7 +910,6 @@ def move_file(
     try:
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy(src, dst)
-        os.remove(src)
     except FileNotFoundError as error:
         logger.debug(f"Failed to move file {src} to {dst}: {error}")
         with get_session() as session:
@@ -919,13 +918,17 @@ def move_file(
             session.commit()
         raise error
     except OSError as error:
+        # The copy failed (full or unwritable destination disk): the file and its
+        # row are kept as they are, so the next tier check retries the move
+        # instead of the recording being lost
         logger.debug(f"Failed to move file {src} to {dst}: {error}")
-        with get_session() as session:
-            stmt = delete(Files).where(Files.path == src)
-            session.execute(stmt)
-            session.commit()
-        try:
-            os.remove(src)
-        except FileNotFoundError as _error:
-            logger.debug(f"Failed to delete file {src}: {_error}")
         raise error
+
+    try:
+        os.remove(src)
+    except OSError as error:
+        # The copy succeeded, so the file at dst is complete: a source that could
+        # not be removed is left for the orphan cleanup to pick up
+        logger.debug(f"Failed to delete file {src}: {error}")
+    else:
+        logger.debug(f"Moved file from {src} to {dst}")

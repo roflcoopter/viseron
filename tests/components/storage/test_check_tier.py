@@ -1,10 +1,13 @@
 """Test the query functions."""
 
 import datetime
+import errno
+import logging
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pytest
 from croniter import croniter
 from sqlalchemy import update
 
@@ -16,6 +19,7 @@ from viseron.components.storage.check_tier import (
     get_recordings_to_move,
     load_recordings,
     load_tier,
+    move_file,
 )
 from viseron.components.storage.models import Recordings
 from viseron.components.storage.storage_subprocess import DataItem
@@ -1385,3 +1389,40 @@ class TestCheckTierIntegration(BaseTestWithRecordings):
         assert item.data is not None
         assert len(item.data) == len(expected)
         assert list(item.data["id"]) == list(expected["id"])
+
+
+def test_move_file_copies_then_deletes_the_source(tmp_path: Any) -> None:
+    """The file is copied to the next tier and the source removed afterwards."""
+    src = tmp_path / "src.m4s"
+    src.write_bytes(b"data")
+    dst = tmp_path / "next" / "src.m4s"
+
+    move_file(MagicMock(), str(src), str(dst), logging.getLogger(__name__))
+
+    assert not src.exists()
+    assert dst.read_bytes() == b"data"
+
+
+def test_move_file_keeps_the_source_when_the_copy_fails(tmp_path: Any) -> None:
+    """A failed copy keeps the file and its database row for a later retry.
+
+    The copy can fail with a full or unwritable destination disk: deleting the
+    source then would lose the recording, and the caller keeps the row when
+    move_file raises, so the next tier check moves the file again.
+    """
+    src = tmp_path / "src.m4s"
+    src.write_bytes(b"data")
+    dst = tmp_path / "next" / "src.m4s"
+    get_session = MagicMock()
+
+    with (
+        patch(
+            "viseron.components.storage.check_tier.shutil.copy",
+            side_effect=OSError(errno.ENOSPC, "No space left on device"),
+        ),
+        pytest.raises(OSError),
+    ):
+        move_file(get_session, str(src), str(dst), logging.getLogger(__name__))
+
+    assert src.read_bytes() == b"data"
+    get_session.assert_not_called()
