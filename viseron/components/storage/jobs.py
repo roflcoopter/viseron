@@ -236,6 +236,10 @@ class BaseTableCleanupJob(BaseCleanupJob):
                 .where(
                     and_(
                         table.id > last_id,
+                        # A row without a snapshot never had a file to lose: it is a
+                        # valid event (the events API serves it without a snapshot),
+                        # not an orphaned one
+                        path_column.isnot(None),
                         ~exists().where(Files.path == path_column),
                         table.created_at
                         < cutoff_time,  # Only consider records older than 5 minutes
