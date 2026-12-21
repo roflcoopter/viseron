@@ -16,8 +16,13 @@ from viseron.components.webhook import (
     unload,
 )
 from viseron.components.webhook.const import COMPONENT
+from viseron.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from viseron.events import Event
 from viseron.helpers.config_validation import validate_config
+from viseron.helpers.notifications import (
+    DATA_NOTIFICATION_CAMERAS,
+    notifications_configured,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -78,6 +83,70 @@ def test_listens_to_the_event_of_each_hook(vis: MockViseron) -> None:
     unload(vis)
     assert vis.listen_event.return_value.call_args_list == [call(), call()]
     assert COMPONENT not in vis.data
+
+
+def register_camera(vis: MockViseron, identifier: str) -> None:
+    """Register a camera domain entry the way a camera component would."""
+    vis._domain_registry.register(
+        component_name="test",
+        component_path="test",
+        domain=CAMERA_DOMAIN,
+        identifier=identifier,
+        config={},
+    )
+
+
+def test_registers_the_camera_of_each_hook(vis: MockViseron) -> None:
+    """Each hook registers the cameras its trigger event belongs to."""
+    register_camera(vis, "camera_one")
+    register_camera(vis, "camera_two")
+    config = make_config()
+    config[COMPONENT]["object_hook"] = {
+        "trigger": {"event": "object_detector/camera_two/result"},
+        "url": URL,
+    }
+    setup(vis, validate_config(CONFIG_SCHEMA, config))
+
+    assert notifications_configured(vis, "camera_one")
+    assert notifications_configured(vis, "camera_two")
+    unload(vis)
+    assert not notifications_configured(vis, "camera_one")
+    assert not notifications_configured(vis, "camera_two")
+
+
+def test_hook_on_every_camera_registers_them_all(vis: MockViseron) -> None:
+    """A wildcard trigger event registers every camera."""
+    register_camera(vis, "camera_one")
+    register_camera(vis, "camera_two")
+    setup(
+        vis,
+        validate_config(
+            CONFIG_SCHEMA,
+            make_config(trigger={"event": "object_detector/*/result"}),
+        ),
+    )
+
+    assert notifications_configured(vis, "camera_one")
+    assert notifications_configured(vis, "camera_two")
+
+
+def test_without_known_cameras_falls_back_to_the_first_segment(
+    vis: MockViseron,
+) -> None:
+    """Register the first event segment when no camera is known yet.
+
+    Components set up in parallel, so before any camera has registered the
+    first segment of the event is used, as before.
+    """
+    setup(
+        vis,
+        validate_config(
+            CONFIG_SCHEMA,
+            make_config(trigger={"event": "object_detector/camera_two/result"}),
+        ),
+    )
+
+    assert vis.data[DATA_NOTIFICATION_CAMERAS][COMPONENT] == {"object_detector"}
 
 
 def test_defaults(trigger: Trigger) -> None:
