@@ -7,6 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 import requests
 
+from viseron.domains.camera.const import DOMAIN as CAMERA_DOMAIN
 from viseron.helpers.notifications import (
     notifications_paused,
     register_notification_cameras,
@@ -41,16 +42,35 @@ def _event_camera_identifier(event: Any) -> str | None:
     return camera_identifier if isinstance(camera_identifier, str) else None
 
 
+def _event_cameras(vis: Viseron, event_type: str) -> list[str]:
+    """Return the cameras a hook's trigger event belongs to.
+
+    Camera events are named "<camera_identifier>/<event>", but events of other
+    domains carry the camera deeper in the topic
+    ("object_detector/<camera_identifier>/result"), so every segment is
+    resolved against the cameras known to the registry, like the websocket API
+    does. A "*" segment matches every camera. Components set up in parallel,
+    so if no camera has registered yet the first segment is used, as before.
+    """
+    segments = event_type.split("/")
+    cameras = vis.domain_registry.get_identifiers(CAMERA_DOMAIN)
+    if not cameras:
+        return [segments[0]]
+    if "*" in segments:
+        return list(cameras)
+    return [segment for segment in segments if segment in cameras]
+
+
 def setup(vis: Viseron, config: WebhookRoot) -> bool:
     """Set up the webhook component."""
     vis.data[COMPONENT] = Webhook(vis, config.webhook)
-    # Camera events are named <camera_identifier>/<event>
     register_notification_cameras(
         vis,
         COMPONENT,
         (
-            hook_conf.trigger.event.split("/")[0]
+            camera
             for hook_conf in config.webhook.values()
+            for camera in _event_cameras(vis, hook_conf.trigger.event)
         ),
     )
     return True
