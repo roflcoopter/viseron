@@ -1,7 +1,7 @@
 """fast-alpr component.
 
 Runs license plate detection and OCR locally using the fast-alpr Python package.
-No external server (e.g. CodeProject.AI, Deepstack) is required, all inference is
+No external server (e.g. CodeProject.AI) is required, all inference is
 done in-process using ONNX Runtime.
 """
 

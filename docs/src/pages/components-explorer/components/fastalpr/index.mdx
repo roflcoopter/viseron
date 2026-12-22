@@ -12,7 +12,7 @@ import config from "./config.json";
 fastALPR runs Automatic License Plate Recognition (ALPR) locally, in-process, using the
 [fast-alpr](https://github.com/ankandrew/fast-alpr) Python package. Detection and OCR both run
 as ONNX models on your own hardware (CPU or GPU) - no external server, API key, or internet
-access is required at inference time, unlike components such as CodeProject.AI or Deepstack.
+access is required at inference time, unlike components such as CodeProject.AI.
 
 fastALPR is a post processor and works together with an object detector component (e.g.
 `darknet`, `yolo`, `edgetpu`). It runs on the bounding boxes of detected vehicles (e.g. `car`,
