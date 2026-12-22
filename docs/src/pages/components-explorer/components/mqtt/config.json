@@ -109,7 +109,7 @@
                     "name": {
                       "type": "deprecated",
                       "name": "trigger_recorder",
-                      "value": "Use <code>trigger_event_recording</code> instead."
+                      "value": "Use 'trigger_event_recording' instead."
                     },
                     "description": "If true, detected motion will start the recorder.",
                     "deprecated": true,
