@@ -81,9 +81,6 @@ def _dict_scanner_config(**overrides: Any) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("_setup_camera")
-@pytest.mark.filterwarnings(
-    "ignore::viseron.helpers.config_model.LegacyConfigAccessWarning"
-)
 def test_scanner_runtime_with_pydantic_config_and_mask(vis: MockViseron) -> None:
     """Scanner accepts Pydantic config and builds masks."""
     config = validate_config(
@@ -144,9 +141,6 @@ def test_scanner_runtime_with_dict_config_and_mask(vis: MockViseron) -> None:
 
 
 @pytest.mark.usefixtures("_setup_camera")
-@pytest.mark.filterwarnings(
-    "ignore::viseron.helpers.config_model.LegacyConfigAccessWarning"
-)
 @pytest.mark.parametrize(
     ("camera_cfg", "expected"),
     [

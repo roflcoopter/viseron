@@ -130,9 +130,6 @@ def test_no_safety_timer_when_max_duration_zero(
 
 
 @pytest.mark.usefixtures("_setup_camera")
-@pytest.mark.filterwarnings(
-    "ignore::viseron.helpers.config_model.LegacyConfigAccessWarning"
-)
 def test_external_runtime_with_pydantic_config(
     vis: MockViseron,
 ) -> None:
