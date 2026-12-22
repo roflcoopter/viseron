@@ -21,7 +21,7 @@ from viseron.components.telegram import (
 )
 from viseron.components.telegram.const import COMPONENT, DATA_NOTIFIER, DATA_PTZ
 from viseron.components.telegram.ptz_control import TelegramPTZ
-from viseron.domains.camera.const import EVENT_RECORDER_COMPLETE
+from viseron.domains.camera.const import EVENT_RECORDER_COMPLETE, EVENT_RECORDER_START
 from viseron.domains.camera.recorder import EventRecorderData, Recording
 from viseron.domains.object_detector.detected_object import DetectedObject
 from viseron.events import Event
@@ -112,7 +112,10 @@ def make_event(
     thumbnail_path: str | None = None,
     clip_path: str | None = None,
 ) -> Event[EventRecorderData]:
-    """Return a recorder complete event with objects of the given labels."""
+    """Return a recorder event with objects of the given labels.
+
+    It is a complete event if it has a clip, otherwise a start event.
+    """
     camera_mock = MagicMock()
     camera_mock.identifier = camera
     start = datetime.datetime(2026, 1, 1, tzinfo=datetime.timezone.utc)
@@ -132,16 +135,25 @@ def make_event(
         ],
         trigger_type=TriggerTypes.OBJECT if labels else TriggerTypes.MANUAL,
     )
+    event = EVENT_RECORDER_COMPLETE if clip_path else EVENT_RECORDER_START
     return Event(
-        name=EVENT_RECORDER_COMPLETE.format(camera_identifier=camera),
+        name=event.format(camera_identifier=camera),
         data=EventRecorderData(camera=camera_mock, recording=recording),
         timestamp=0.0,
     )
 
 
 def notify(notifier: TelegramEventNotifier, event: Event[EventRecorderData]) -> None:
-    """Let the notifier send the notifications of an event."""
-    asyncio.run(notifier._send_notifications(event))
+    """Let the notifier handle an event through the listener registered for it."""
+    listeners = {
+        args.args[0]: args.args[1]
+        for args in notifier._vis.listen_event.call_args_list  # type: ignore[attr-defined]
+    }
+    with patch(
+        "viseron.components.telegram.asyncio.run_coroutine_threadsafe",
+        side_effect=lambda coro, _loop: asyncio.run(coro),
+    ):
+        listeners[event.name](event)
 
 
 def make_update(user_id: int, chat_type: str) -> MagicMock:
@@ -156,10 +168,12 @@ def make_update(user_id: int, chat_type: str) -> MagicMock:
 def test_listens_to_recorder_complete_of_each_camera(
     set_up: SetUp, vis: MockViseron
 ) -> None:
-    """A listener is registered for each configured camera."""
+    """Start and complete listeners are registered for each configured camera."""
     set_up(cameras={"camera_one": None, "camera_two": None})
     assert vis.listen_event.call_args_list == [
+        call(EVENT_RECORDER_START.format(camera_identifier="camera_one"), ANY),
         call(EVENT_RECORDER_COMPLETE.format(camera_identifier="camera_one"), ANY),
+        call(EVENT_RECORDER_START.format(camera_identifier="camera_two"), ANY),
         call(EVENT_RECORDER_COMPLETE.format(camera_identifier="camera_two"), ANY),
     ]
 
@@ -381,6 +395,42 @@ def test_video_is_sent(set_up: SetUp, mocks: SimpleNamespace, tmp_path: Path) ->
     )
 
 
+def test_video_is_not_sent_for_other_objects(
+    set_up: SetUp, mocks: SimpleNamespace, tmp_path: Path
+) -> None:
+    """The clip is not sent when no object has a configured label."""
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"mp4")
+    notify(set_up(send_detection_video=True), make_event(["car"], clip_path=str(clip)))
+    mocks.bot.send_video.assert_not_awaited()
+
+
+def test_each_notification_is_sent_once(
+    set_up: SetUp, mocks: SimpleNamespace, tmp_path: Path
+) -> None:
+    """Thumbnail and message come when the recording starts, the clip when complete."""
+    thumbnail = tmp_path / "thumbnail.jpg"
+    thumbnail.write_bytes(b"jpg")
+    clip = tmp_path / "clip.mp4"
+    clip.write_bytes(b"mp4")
+    notifier = set_up(send_detection_thumbnail=True, send_detection_video=True)
+
+    notify(notifier, make_event(["person"], thumbnail_path=str(thumbnail)))
+    mocks.bot.send_photo.assert_awaited_once()
+    mocks.bot.send_photo.await_args.kwargs["photo"].close()
+    mocks.bot.send_message.assert_awaited_once()
+    mocks.bot.send_video.assert_not_awaited()
+
+    with patch("viseron.components.telegram.rescale_image_cv2"):
+        notify(
+            notifier,
+            make_event(["person"], thumbnail_path=str(thumbnail), clip_path=str(clip)),
+        )
+    mocks.bot.send_photo.assert_awaited_once()
+    mocks.bot.send_message.assert_awaited_once()
+    mocks.bot.send_video.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     ("keys", "chat_type", "allowed"),
     [
@@ -478,7 +528,10 @@ def test_access_to_ptz_commands(
         )
 
 
-def test_paused_camera_is_not_notified(set_up: SetUp) -> None:
+@pytest.mark.parametrize(
+    "handler", ["_recorder_start_event", "_recorder_complete_event"]
+)
+def test_paused_camera_is_not_notified(set_up: SetUp, handler: str) -> None:
     """No notification is scheduled for a paused camera."""
     notifier = set_up()
     with (
@@ -489,19 +542,22 @@ def test_paused_camera_is_not_notified(set_up: SetUp) -> None:
             "viseron.components.telegram.asyncio.run_coroutine_threadsafe"
         ) as run_coroutine,
     ):
-        notifier._recorder_complete_event(make_event([]))
+        getattr(notifier, handler)(make_event([]))
 
     paused.assert_called_once_with(notifier._vis, CAMERA)
     run_coroutine.assert_not_called()
 
 
-def test_unpaused_camera_is_notified(set_up: SetUp) -> None:
+@pytest.mark.parametrize(
+    "handler", ["_recorder_start_event", "_recorder_complete_event"]
+)
+def test_unpaused_camera_is_notified(set_up: SetUp, handler: str) -> None:
     """A camera that is not paused still schedules its notification."""
     notifier = set_up()
     with patch(
         "viseron.components.telegram.asyncio.run_coroutine_threadsafe"
     ) as run_coroutine:
-        notifier._recorder_complete_event(make_event([]))
+        getattr(notifier, handler)(make_event([]))
 
     run_coroutine.assert_called_once()
     run_coroutine.call_args.args[0].close()

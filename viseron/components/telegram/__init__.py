@@ -29,6 +29,7 @@ from viseron.const import VISERON_SIGNAL_SHUTDOWN
 from viseron.domains.camera.const import (
     DOMAIN as CAMERA_DOMAIN,
     EVENT_RECORDER_COMPLETE,
+    EVENT_RECORDER_START,
 )
 from viseron.domains.camera.recorder import EventRecorderData, ManualRecording
 from viseron.exceptions import ComponentNotReady, DomainNotRegisteredError
@@ -48,6 +49,7 @@ from .const import COMPONENT, DATA_NOTIFIER, DATA_PTZ, DEFAULT_DETECTION_LABELS
 if TYPE_CHECKING:
     from viseron import Event, Viseron
     from viseron.domains.camera import AbstractCamera
+    from viseron.domains.object_detector.detected_object import DetectedObject
 
 LOGGER = logging.getLogger(__name__)
 
@@ -154,6 +156,12 @@ class TelegramEventNotifier:
         for camera_identifier in config.cameras:
             self._event_listeners.append(
                 self._vis.listen_event(
+                    EVENT_RECORDER_START.format(camera_identifier=camera_identifier),
+                    self._recorder_start_event,
+                )
+            )
+            self._event_listeners.append(
+                self._vis.listen_event(
                     EVENT_RECORDER_COMPLETE.format(camera_identifier=camera_identifier),
                     self._recorder_complete_event,
                 )
@@ -179,12 +187,17 @@ class TelegramEventNotifier:
         """Return the active camera identifier."""
         return self._active_camera_identifier
 
-    def _recorder_complete_event(self, event_data: Event[EventRecorderData]) -> None:
+    def _recorder_start_event(self, event_data: Event[EventRecorderData]) -> None:
         if notifications_paused(self._vis, event_data.data.camera.identifier):
             return
         asyncio.run_coroutine_threadsafe(
             self._send_notifications(event_data), self._loop
         )
+
+    def _recorder_complete_event(self, event_data: Event[EventRecorderData]) -> None:
+        if notifications_paused(self._vis, event_data.data.camera.identifier):
+            return
+        asyncio.run_coroutine_threadsafe(self._send_video(event_data), self._loop)
 
     def _get_effective_detection_labels(self, camera_identifier: str) -> list[str]:
         """Return the list of allowed detection labels for a camera."""
@@ -214,60 +227,47 @@ class TelegramEventNotifier:
 
         return DEFAULT_DETECTION_LABELS
 
+    def _matches_detection_label(
+        self, event_data: Event[EventRecorderData]
+    ) -> tuple[bool, DetectedObject | None]:
+        """Return if the recording should notify, and the object that matched."""
+        camera_identifier = event_data.data.camera.identifier
+        objects = event_data.data.recording.objects
+        if not objects:
+            LOGGER.debug(
+                "No detected objects for event from camera %s", camera_identifier
+            )
+            return True, None
+
+        allowed_labels = self._get_effective_detection_labels(camera_identifier)
+        LOGGER.debug(
+            "Allowed labels for camera %s: %s",
+            camera_identifier,
+            allowed_labels,
+        )
+        matching_object = next(
+            (obj for obj in objects if obj.label in allowed_labels), None
+        )
+        if matching_object is None:
+            LOGGER.debug(
+                "No detected objects with allowed labels for event from camera %s. "
+                "Detected objects: %s",
+                camera_identifier,
+                [obj.label for obj in objects],
+            )
+            return False, None
+        return True, matching_object
+
     async def _send_notifications(self, event_data: Event[EventRecorderData]) -> None:
+        """Send the thumbnail and the text message when a recording starts."""
         LOGGER.debug(
             "Preparing to send Telegram notification for event from camera %s",
             event_data.data.camera.identifier,
         )
-        camera_identifier = event_data.data.camera.identifier
-        objects = event_data.data.recording.objects
-        matching_object = None
-        if objects:
-            allowed_labels = self._get_effective_detection_labels(camera_identifier)
-            LOGGER.debug(
-                "Allowed labels for camera %s: %s",
-                camera_identifier,
-                allowed_labels,
-            )
-            matching_object = next(
-                (obj for obj in objects if obj.label in allowed_labels), None
-            )
-            if matching_object is None:
-                LOGGER.debug(
-                    "No detected objects with allowed labels for event from camera %s. "
-                    "Detected objects: %s",
-                    camera_identifier,
-                    [obj.label for obj in objects],
-                )
-                return
-        else:
-            LOGGER.debug(
-                "No detected objects for event from camera %s", camera_identifier
-            )
+        matches, _ = self._matches_detection_label(event_data)
+        if not matches:
+            return
 
-        file = event_data.data.recording.clip_path
-        if file and os.path.exists(file) and self._config.send_detection_video:
-            caption = f"{event_data.data.camera.identifier}"
-            if matching_object is not None:
-                caption += f" detected a {matching_object.label}"
-
-            if event_data.data.recording.thumbnail_path and os.path.exists(
-                event_data.data.recording.thumbnail_path
-            ):
-                thumb = rescale_image_cv2(
-                    event_data.data.recording.thumbnail_path, max_size=320
-                )
-            else:
-                thumb = None
-
-            for chat_id in self._chat_ids:
-                with open(file, "rb") as video_file:
-                    await self._bot.send_video(
-                        chat_id=chat_id,
-                        thumbnail=thumb,  # is ignored by telegram for small videos
-                        video=video_file,
-                        caption=caption,
-                    )
         if (
             event_data.data.recording.thumbnail_path
             and os.path.exists(event_data.data.recording.thumbnail_path)
@@ -284,6 +284,38 @@ class TelegramEventNotifier:
                 await self._bot.send_message(
                     chat_id=chat_id,
                     text=f"Event from {event_data.data.camera.identifier}",
+                )
+
+    async def _send_video(self, event_data: Event[EventRecorderData]) -> None:
+        """Send the event clip when it has been created."""
+        file = event_data.data.recording.clip_path
+        if not (file and os.path.exists(file) and self._config.send_detection_video):
+            return
+
+        matches, matching_object = self._matches_detection_label(event_data)
+        if not matches:
+            return
+
+        caption = f"{event_data.data.camera.identifier}"
+        if matching_object is not None:
+            caption += f" detected a {matching_object.label}"
+
+        if event_data.data.recording.thumbnail_path and os.path.exists(
+            event_data.data.recording.thumbnail_path
+        ):
+            thumb = rescale_image_cv2(
+                event_data.data.recording.thumbnail_path, max_size=320
+            )
+        else:
+            thumb = None
+
+        for chat_id in self._chat_ids:
+            with open(file, "rb") as video_file:
+                await self._bot.send_video(
+                    chat_id=chat_id,
+                    thumbnail=thumb,  # is ignored by telegram for small videos
+                    video=video_file,
+                    caption=caption,
                 )
 
     async def _listen(self) -> None:
