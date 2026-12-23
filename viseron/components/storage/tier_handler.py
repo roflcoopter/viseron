@@ -416,8 +416,12 @@ class TierHandler(FileSystemEventHandler):
                         else FILE_KEY_SEQUENCE.next_value()
                     ),
                 )
-                # The source row is handed over when its delete is observed first
-                .on_conflict_do_update(index_elements=[Files.path], set_={"size": size})
+                # The source row is handed over when its delete is observed first. That
+                # assumes that the file was moved to the tier right after it
+                .on_conflict_do_update(
+                    index_elements=[Files.path],
+                    set_={"size": size, "tier_id": self._tier_id},
+                )
             )
             session.execute(stmt)
             session.commit()

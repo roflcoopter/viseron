@@ -6,12 +6,15 @@ import logging
 import os
 import pickle
 import tempfile
+import threading
+import time
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock
 
 import pytest
 from apscheduler.triggers.cron import CronTrigger
 
+from viseron.components.storage.const import TEMP_FILE_PREFIX
 from viseron.components.storage.jobs import (
     CleanupJobConfig,
     EmptyFoldersCleanup,
@@ -25,6 +28,9 @@ from viseron.viseron_types import SnapshotDomain
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+    from pathlib import Path
+
+    from sqlalchemy.orm import Session, sessionmaker
 
     from viseron.components.storage.jobs import BaseCleanupJob
 
@@ -127,3 +133,25 @@ def test_run_executes_the_job_in_a_child_process(storage_dir: str) -> None:
     assert not os.path.exists(empty_folder)
     assert os.path.exists(kept_folder)
     assert job.running is False
+
+
+def test_orphaned_files_cleanup_keeps_files_being_written(
+    tmp_path: Path, get_db_session: sessionmaker[Session]
+) -> None:
+    """A file has no row until it is complete, which is not the same as orphaned."""
+    being_written = tmp_path / f"{TEMP_FILE_PREFIX}2.m4s.abc"
+    being_written.write_bytes(b"data")
+    left_behind = tmp_path / f"{TEMP_FILE_PREFIX}1.m4s.abc"
+    left_behind.write_bytes(b"data")
+    an_hour_ago = time.time() - 3600
+    os.utime(left_behind, (an_hour_ago, an_hour_ago))
+    runner = MagicMock(
+        paths=[str(tmp_path)],
+        ignored_files=frozenset(),
+        kill_event=threading.Event(),
+        get_session=get_db_session,
+    )
+
+    OrphanedFilesCleanup.work(runner)
+
+    assert os.listdir(tmp_path) == [being_written.name]
