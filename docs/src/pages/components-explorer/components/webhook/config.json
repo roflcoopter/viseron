@@ -88,14 +88,14 @@
             "type": "string",
             "name": "username",
             "description": "Username for basic authentication.",
-            "optional": true,
+            "inclusive": true,
             "default": null
           },
           {
             "type": "string",
             "name": "password",
             "description": "Password for basic authentication.",
-            "optional": true,
+            "inclusive": true,
             "default": null
           },
           {
