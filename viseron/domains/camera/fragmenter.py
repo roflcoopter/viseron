@@ -108,8 +108,8 @@ class FragmenterSubProcessWorker(ChildProcessWorker):
                 store=False,
             )
             self._storage.cleanup_manager.run_job(CleanupJobNames.ORPHANED_FILES)
-
-        if "path" in item:
+            self._storage.temporary_files_meta.pop(item["path"], None)
+        else:
             self.on_metadata(item)
 
         self._worker_event.set()

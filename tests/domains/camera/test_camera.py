@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import builtins
 import datetime
+import errno
+import os
 from types import SimpleNamespace
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
+import cv2
 import numpy as np
 import pytest
 from apscheduler.jobstores.base import JobLookupError
@@ -19,8 +23,11 @@ from viseron.domains.camera.entity.sensor import CameraNotificationsPausedSensor
 from viseron.domains.camera.shared_frames import SharedFrame
 from viseron.viseron_types import SnapshotDomain
 
+from tests.common import failing_open
+
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from pathlib import Path
 
     import numpy.typing as npt
 
@@ -28,7 +35,6 @@ if TYPE_CHECKING:
 
 
 RESOLUTION = (1920, 1080)
-SNAPSHOTS_FOLDER = "/snapshots/face_recognition/test_camera"
 
 
 def _calculate_output_fps(scan_fps: list[int]) -> int:
@@ -146,23 +152,22 @@ def _build_snapshot_frame(
     )
 
 
-def _write_snapshot(frame: npt.NDArray[np.uint8], **kwargs) -> tuple[str, MagicMock]:
-    """Run AbstractCamera.write_snapshot against a lightweight stub."""
+def _write_snapshot(folder: Path, **kwargs: str) -> tuple[str, SimpleNamespace]:
+    """Run AbstractCamera.write_snapshot against a lightweight stub.
+
+    Returns the path of the snapshot and the stub.
+    """
     stub = SimpleNamespace(
-        _get_folder=lambda _domain: SNAPSHOTS_FOLDER,
+        _get_folder=lambda _domain: str(folder),
         _logger=MagicMock(),
     )
-    with (
-        patch("viseron.domains.camera.cv2.imwrite") as mock_imwrite,
-        patch("viseron.domains.camera.create_directory"),
-    ):
-        path = AbstractCamera.write_snapshot(
-            stub,  # type: ignore[arg-type]
-            frame,
-            SnapshotDomain.FACE_RECOGNITION,
-            **kwargs,
-        )
-    return path, mock_imwrite
+    path = AbstractCamera.write_snapshot(
+        stub,  # type: ignore[arg-type]
+        np.zeros((10, 20, 3), dtype=np.uint8),
+        SnapshotDomain.FACE_RECOGNITION,
+        **kwargs,
+    )
+    return path, stub
 
 
 class TestBuildSnapshotFrame:
@@ -213,43 +218,47 @@ class TestWriteSnapshot:
         ("kwargs", "expected_path"),
         [
             pytest.param(
-                {"filename": "snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/snapshot.jpg",
-                id="fixed_filename",
+                {"filename": "snapshot.jpg"}, "snapshot.jpg", id="fixed_filename"
             ),
             pytest.param(
                 {"subfolder": "alice", "filename": "snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/alice/snapshot.jpg",
+                "alice/snapshot.jpg",
                 id="subfolder",
             ),
             pytest.param(
                 {"filename": "latest_snapshot.jpg"},
-                f"{SNAPSHOTS_FOLDER}/latest_snapshot.jpg",
+                "latest_snapshot.jpg",
                 id="latest_snapshot_stays_in_domain_root",
             ),
         ],
     )
     def test_path_is_built_from_folder_subfolder_and_filename(
-        self, kwargs: dict[str, str], expected_path: str
+        self, tmp_path: Path, kwargs: dict[str, str], expected_path: str
     ) -> None:
-        """The returned path combines the domain folder, subfolder and filename."""
-        frame = np.zeros((10, 10, 3), dtype=np.uint8)
+        """The frame is saved in the domain folder, by subfolder and filename."""
+        path, _ = _write_snapshot(tmp_path, **kwargs)
 
-        path, mock_imwrite = _write_snapshot(frame, **kwargs)
+        assert path == str(tmp_path / expected_path)
+        assert cv2.imread(path).shape == (10, 20, 3)
 
-        assert path == expected_path
-        mock_imwrite.assert_called_once_with(path, frame, [1, 100])
-
-    def test_filename_is_generated_when_not_given(self) -> None:
+    def test_filename_is_generated_when_not_given(self, tmp_path: Path) -> None:
         """Without a filename a unique one is generated in the domain folder."""
-        frame = np.zeros((10, 10, 3), dtype=np.uint8)
+        first, _ = _write_snapshot(tmp_path)
+        second, _ = _write_snapshot(tmp_path)
 
-        first, _ = _write_snapshot(frame)
-        second, _ = _write_snapshot(frame)
-
-        assert first.startswith(f"{SNAPSHOTS_FOLDER}/")
+        assert os.path.dirname(first) == str(tmp_path)
         assert first.endswith(".jpg")
         assert first != second
+
+    def test_failure_does_not_stop_the_caller(self, tmp_path: Path) -> None:
+        """A detector has to keep on detecting when its snapshots can't be saved."""
+        error = OSError(errno.ENOSPC, "Full")
+        with patch.object(builtins, "open", side_effect=failing_open(error)):
+            path, camera = _write_snapshot(tmp_path, filename="snapshot.jpg")
+
+        assert path == str(tmp_path / "snapshot.jpg")
+        assert not list(tmp_path.iterdir())
+        camera._logger.error.assert_called_once()
 
 
 @pytest.mark.parametrize(

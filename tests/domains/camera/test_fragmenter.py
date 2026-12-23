@@ -3,15 +3,22 @@
 from __future__ import annotations
 
 import datetime
+import errno
+import logging
 import os
+import re
 import shutil
 import tempfile
 import threading
-from unittest.mock import MagicMock, Mock, call, patch
+import time
+from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
+from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 from apscheduler.jobstores.base import JobLookupError
 
+from viseron.components.storage.const import CleanupJobNames
 from viseron.domains.camera import fragmenter
 from viseron.domains.camera.const import MP4BOX_PATH
 from viseron.domains.camera.fragmenter import (
@@ -23,6 +30,7 @@ from viseron.domains.camera.fragmenter import (
     get_skipped_segment_count,
 )
 from viseron.domains.camera.fragmenter_process import (
+    MP4_RETRY_TIMEOUT,
     FragmenterWork,
     _extract_extinf_number,
     _extract_program_date_time,
@@ -31,7 +39,15 @@ from viseron.domains.camera.fragmenter_process import (
 from viseron.helpers import utcnow
 from viseron.helpers.child_process_context import get_child_process_context
 
-from tests.common import pickle_for_child_process
+from tests.common import (
+    failing_copy,
+    pickle_for_child_process,
+    replace_across_devices,
+)
+
+if TYPE_CHECKING:
+    from collections.abc import Callable, Iterator
+    from pathlib import Path
 
 PLAYLIST_CONTENT = """#EXTM3U
 #EXT-X-VERSION:7
@@ -446,22 +462,6 @@ class TestFragmenterWork:
             check=True,
         )
 
-    @patch("viseron.domains.camera.fragmenter_process.shutil.move")
-    def test_move_to_segments_folder_mp4box(self, mock_shutil_move: Mock) -> None:
-        """Test that the files are moved to the segments folder."""
-        mock_shutil_move.return_value = MagicMock()
-        self.work._move_to_segments_folder_mp4box("test.mp4", utcnow())
-        mock_shutil_move.assert_any_call(
-            os.path.join(self.temp_segments_folder, "test", "clip_1.m4s"),
-            os.path.join(self.segments_folder, "test.m4s"),
-        )
-
-        mock_shutil_move.assert_any_call(
-            os.path.join(self.temp_segments_folder, "test", "clip_init.mp4"),
-            os.path.join(self.segments_folder, "init.mp4"),
-        )
-        assert mock_shutil_move.call_count == 2
-
 
 class TestFragmenter:
     """Tests for Fragmenter."""
@@ -527,6 +527,42 @@ def test_worker_does_not_stop_on_shutdown_signal() -> None:
         )
 
     vis.register_signal_handler.assert_not_called()
+
+
+def test_no_space_left() -> None:
+    """The limits are applied right away, and the metadata of the file is discarded.
+
+    The file never appeared in storage, so nothing else removes its metadata.
+    """
+    path = "/segments/test_camera/1723111140.m4s"
+    vis = MagicMock()
+    storage = MagicMock(temporary_files_meta={path: MagicMock()})
+    on_metadata = MagicMock()
+    with (
+        patch("viseron.helpers.child_process_worker.RestartableThread"),
+        patch("viseron.helpers.child_process_worker.RestartableProcess"),
+    ):
+        worker = FragmenterSubProcessWorker(
+            vis,
+            storage,
+            MagicMock(identifier="test_camera"),
+            "/tmp/temp",
+            "/segments",
+            on_metadata,
+        )
+
+    worker.work_output({"error": "no_space_left", "path": path})
+
+    vis.dispatch_event.assert_called_once_with(
+        "check_tier/test_camera/0/recorder/segments", ANY, store=False
+    )
+    storage.cleanup_manager.run_job.assert_called_once_with(
+        CleanupJobNames.ORPHANED_FILES
+    )
+    assert storage.temporary_files_meta == {}
+    on_metadata.assert_not_called()
+    # The child process waits for this before it continues
+    assert worker._worker_event.is_set()
 
 
 def test_worker_child_state() -> None:
@@ -723,62 +759,404 @@ def test_extract_program_date_time() -> None:
     )
 
 
+SEGMENTS = {"1723111140": b"segment 1", "1723111146": b"segment 2"}
+SEGMENT_FORMATS = [
+    pytest.param("m4s", id="encoder_fragments"),
+    pytest.param("mp4", id="mp4box_fragments"),
+]
+
+
+@dataclass
+class WorkFolders:
+    """Folders used by FragmenterWork."""
+
+    temp: Path
+    segments: Path
+    temp_timelapse: Path
+    timelapse: Path
+
+    def published(self) -> dict[str, bytes]:
+        """Return the content of the files in the segments folder."""
+        return {path.name: path.read_bytes() for path in self.segments.iterdir()}
+
+    def pending(self) -> list[str]:
+        """Return the segments that are left in the temp folder."""
+        return sorted(
+            path.name
+            for path in self.temp.iterdir()
+            if path.name not in ("init.mp4", "index.m3u8")
+        )
+
+
+@pytest.fixture(name="folders")
+def fixture_folders(tmp_path: Path) -> WorkFolders:
+    """Return folders where one init file is published, and a new one is not."""
+    folders = WorkFolders(
+        temp=tmp_path / "temp",
+        segments=tmp_path / "segments",
+        temp_timelapse=tmp_path / "temp_timelapse",
+        timelapse=tmp_path / "timelapse",
+    )
+    for folder in vars(folders).values():
+        folder.mkdir()
+    (folders.temp / "index.m3u8").write_text(PLAYLIST_CONTENT)
+    (folders.temp / "init.mp4").write_bytes(b"new init")
+    (folders.segments / "init.mp4").write_bytes(b"old init")
+    return folders
+
+
+@pytest.fixture(name="run_ffmpeg")
+def fixture_run_ffmpeg() -> Iterator[Mock]:
+    """Replace the extraction of a frame with a concatenation of the ffmpeg input."""
+
+    def _run(cmd: list[str], **_kwargs: Any) -> Mock:
+        init_path, segment_path, frame_path = re.findall(r"'([^']+)'", cmd[2])
+        with (
+            open(init_path, "rb") as init,
+            open(segment_path, "rb") as segment,
+            open(frame_path, "wb") as frame,
+        ):
+            frame.write(init.read() + segment.read())
+        return Mock(returncode=0)
+
+    with patch(
+        "viseron.domains.camera.fragmenter_process.sp.run", side_effect=_run
+    ) as run:
+        yield run
+
+
+@pytest.fixture(name="work")
+def fixture_work(folders: WorkFolders, run_ffmpeg: Mock) -> Iterator[FragmenterWork]:
+    """Return a work with its temp folder on another device than the storage."""
+    del run_ffmpeg
+    work = FragmenterWork(
+        "test_camera",
+        str(folders.temp),
+        str(folders.segments),
+        str(folders.timelapse),
+        str(folders.temp_timelapse),
+        MagicMock(),
+    )
+    work.output_queue = MagicMock()
+
+    def _mp4box_command(file: str) -> bool:
+        outdir = folders.temp / file.split(".", maxsplit=1)[0]
+        outdir.mkdir(exist_ok=True)
+        (outdir / "clip_init.mp4").write_bytes(b"new init")
+        shutil.copyfile(folders.temp / file, outdir / "clip_1.m4s")
+        (outdir / "master_1.m3u8").write_text("#EXTINF:5.0,\nclip_1.m4s\n")
+        return True
+
+    with (
+        patch.object(work, "_mp4box_command", side_effect=_mp4box_command),
+        patch.object(os, "replace", side_effect=replace_across_devices()),
+        patch.object(os, "rename", side_effect=replace_across_devices()),
+    ):
+        yield work
+
+
+def _create_segments(folders: WorkFolders, extension: str) -> list[str]:
+    """Create segments in the temp folder, returning their names."""
+    names = [f"{timestamp}.{extension}" for timestamp in SEGMENTS]
+    for name, content in zip(names, SEGMENTS.values(), strict=True):
+        (folders.temp / name).write_bytes(content)
+    return names
+
+
+def _failing_publish(
+    folders: WorkFolders, error: OSError, suffix: str
+) -> Callable[[str, str], None]:
+    """Return a shutil.copyfile that fails to copy matching files into storage."""
+    copyfile = shutil.copyfile
+
+    def _copy(src: str, dst: str, **_kwargs: Any) -> None:
+        in_storage = os.path.dirname(dst) in (
+            str(folders.segments),
+            str(folders.timelapse),
+        )
+        copy = failing_copy(error) if in_storage and src.endswith(suffix) else copyfile
+        copy(src, dst)
+
+    return _copy
+
+
+def _messages(work: FragmenterWork) -> list[dict[str, Any]]:
+    """Return the messages sent to the parent process."""
+    return [
+        message.args[0]
+        for message in work.output_queue.put.call_args_list  # type: ignore[attr-defined]
+    ]
+
+
+def _no_space_left(folders: WorkFolders, suffix: str) -> Any:
+    return patch.object(
+        shutil,
+        "copyfile",
+        side_effect=_failing_publish(folders, OSError(errno.ENOSPC, "Full"), suffix),
+    )
+
+
+@pytest.mark.parametrize("extension", SEGMENT_FORMATS)
+def test_segments_are_published(
+    work: FragmenterWork, folders: WorkFolders, extension: str
+) -> None:
+    """Segments are moved to storage, along with the init file they need."""
+    _create_segments(folders, extension)
+
+    work.work_input({"cmd": "fragment"})
+
+    assert folders.published() == {
+        "init.mp4": b"new init",
+        "1723111140.m4s": b"segment 1",
+        "1723111146.m4s": b"segment 2",
+    }
+    assert not folders.pending()
+
+
+@pytest.mark.parametrize("extension", SEGMENT_FORMATS)
 @pytest.mark.parametrize(
-    ("handler", "file", "m3u8", "expected_orig_ctime"),
+    ("error", "full_for", "expected_init"),
+    [
+        pytest.param(errno.ENOSPC, "init.mp4", b"old init", id="no_space_for_init"),
+        pytest.param(errno.ENOSPC, ".m4s", b"new init", id="no_space_for_segment"),
+        pytest.param(errno.EDQUOT, ".m4s", b"new init", id="quota_exceeded"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("cmd", "expected_result"),
+    [
+        pytest.param("fragment", None, id="fragment"),
+        # The camera has to be able to stop
+        pytest.param("drain", {"drained": True}, id="drain"),
+    ],
+)
+def test_full_disk_keeps_segments_for_retry(
+    work: FragmenterWork,
+    folders: WorkFolders,
+    extension: str,
+    error: int,
+    full_for: str,
+    expected_init: bytes,
+    cmd: str,
+    expected_result: dict | None,
+) -> None:
+    """Nothing broken is published, and no segment is lost."""
+    segments = _create_segments(folders, extension)
+
+    with patch.object(
+        shutil,
+        "copyfile",
+        side_effect=_failing_publish(folders, OSError(error, "Full"), full_for),
+    ):
+        result = work.work_input({"cmd": cmd})
+
+    assert result == expected_result
+    assert folders.published() == {"init.mp4": expected_init}
+    assert folders.pending() == segments
+    # Trying the second segment as well would fail just the same
+    path = str(folders.segments / "1723111140.m4s")
+    errors = [message for message in _messages(work) if "error" in message]
+    assert errors == [{"error": "no_space_left", "path": path}]
+
+
+@pytest.mark.parametrize("extension", SEGMENT_FORMATS)
+def test_segments_are_published_once_there_is_space(
+    work: FragmenterWork, folders: WorkFolders, extension: str
+) -> None:
+    """Segments that did not fit are retried."""
+    _create_segments(folders, extension)
+    with _no_space_left(folders, ".m4s"):
+        work.work_input({"cmd": "fragment"})
+        work.work_input({"cmd": "fragment"})
+
+    work.work_input({"cmd": "fragment"})
+
+    assert folders.published() == {
+        "init.mp4": b"new init",
+        "1723111140.m4s": b"segment 1",
+        "1723111146.m4s": b"segment 2",
+    }
+    assert not folders.pending()
+
+
+def test_empty_init_file_is_not_published(
+    work: FragmenterWork, folders: WorkFolders
+) -> None:
+    """A restarted encoder leaves its init file empty until the first new segment.
+
+    Segments from before the restart still have to be published, but nothing in storage
+    can be played with an empty init file.
+    """
+    _create_segments(folders, "m4s")
+    (folders.temp / "init.mp4").write_bytes(b"")
+
+    work.work_input({"cmd": "fragment"})
+
+    assert folders.published() == {
+        "init.mp4": b"old init",
+        "1723111140.m4s": b"segment 1",
+        "1723111146.m4s": b"segment 2",
+    }
+
+
+def test_m4s_is_dropped_once_out_of_playlist(
+    work: FragmenterWork, folders: WorkFolders, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The encoder removes segments from its playlist, which ends the retries."""
+    _create_segments(folders, "m4s")
+    with _no_space_left(folders, ".m4s"):
+        work.work_input({"cmd": "fragment"})
+        caplog.clear()
+        (folders.temp / "index.m3u8").write_text(
+            PLAYLIST_CONTENT.replace("1723111140.m4s", "removed.m4s")
+        )
+
+        work.work_input({"cmd": "fragment"})
+
+    assert folders.pending() == ["1723111146.m4s"]
+    assert folders.published() == {"init.mp4": b"new init"}
+    # The full disk is the problem to log, not the playlist
+    assert not [record for record in caplog.records if record.levelno == logging.ERROR]
+
+
+def test_mp4_is_dropped_after_retry_timeout(
+    work: FragmenterWork, folders: WorkFolders
+) -> None:
+    """Nothing else removes mp4 files, so they would fill the temp folder."""
+    expired, pending = _create_segments(folders, "mp4")
+    created_at = time.time() - MP4_RETRY_TIMEOUT - 1
+    os.utime(folders.temp / expired, (created_at, created_at))
+
+    with _no_space_left(folders, ".m4s"):
+        work.work_input({"cmd": "fragment"})
+
+    assert folders.pending() == [pending]
+    assert folders.published() == {"init.mp4": b"new init"}
+
+
+@pytest.mark.parametrize("extension", SEGMENT_FORMATS)
+def test_segment_is_dropped_on_other_errors(
+    work: FragmenterWork,
+    folders: WorkFolders,
+    caplog: pytest.LogCaptureFixture,
+    extension: str,
+) -> None:
+    """Only a full disk is retried, other errors must be visible in the log."""
+    _create_segments(folders, extension)
+
+    with patch.object(
+        shutil,
+        "copyfile",
+        side_effect=_failing_publish(folders, OSError(errno.EIO, "I/O"), ".m4s"),
+    ):
+        work.work_input({"cmd": "fragment"})
+
+    assert folders.published() == {"init.mp4": b"new init"}
+    assert not folders.pending()
+    errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == len(SEGMENTS)
+
+
+def test_full_disk_is_logged_once(
+    work: FragmenterWork, folders: WorkFolders, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The retries would otherwise fill the log every second."""
+    first, second = _create_segments(folders, "m4s")
+    (folders.temp / second).unlink()
+    with _no_space_left(folders, ".m4s"):
+        work.work_input({"cmd": "fragment"})
+        work.work_input({"cmd": "fragment"})
+    work.work_input({"cmd": "fragment"})
+    assert not folders.pending()
+
+    # Running out of space again is a new problem
+    (folders.temp / first).write_bytes(b"segment")
+    with _no_space_left(folders, ".m4s"):
+        work.work_input({"cmd": "fragment"})
+
+    errors = [record for record in caplog.records if record.levelno == logging.ERROR]
+    assert len(errors) == 2
+
+
+@pytest.mark.parametrize("extension", SEGMENT_FORMATS)
+def test_frame_is_extracted_from_segment_that_does_not_fit(
+    work: FragmenterWork, folders: WorkFolders, run_ffmpeg: Mock, extension: str
+) -> None:
+    """The timelapse can be stored on another disk, which is not full."""
+    _create_segments(folders, extension)
+
+    with _no_space_left(folders, ".m4s"):
+        work.work_input({"cmd": "fragment"})
+        work.work_input({"cmd": "fragment"})
+
+    assert {path.name: path.read_bytes() for path in folders.timelapse.iterdir()} == {
+        "1723111140.jpg": b"new initsegment 1"
+    }
+    run_ffmpeg.assert_called_once()
+
+
+def test_frame_that_does_not_fit_is_dropped(
+    work: FragmenterWork, folders: WorkFolders
+) -> None:
+    """A frame must not hold up the segments."""
+    _create_segments(folders, "m4s")
+
+    with _no_space_left(folders, ".jpg"):
+        work.work_input({"cmd": "fragment"})
+
+    assert not folders.pending()
+    assert not list(folders.timelapse.iterdir())
+    assert not list(folders.temp_timelapse.iterdir())
+    assert [message for message in _messages(work) if "error" in message] == [
+        {"error": "no_space_left", "path": str(folders.timelapse / frame)}
+        for frame in ("1723111140.jpg", "1723111146.jpg")
+    ]
+
+
+@pytest.mark.parametrize(
+    ("extension", "expected_orig_ctime"),
     [
         pytest.param(
-            "_handle_m4s",
-            "1723111156.m4s",
-            PLAYLIST_CONTENT,
+            "m4s",
             datetime.datetime(
-                2024, 8, 8, 9, 59, 16, 199000, tzinfo=datetime.timezone.utc
+                2024, 8, 8, 9, 59, 0, 229000, tzinfo=datetime.timezone.utc
             ),
             id="encoder_program_date_time",
         ),
         pytest.param(
-            "_handle_mp4",
-            "1723111156.mp4",
-            "#EXTINF:5.0,\nclip_1.m4s\n",
-            datetime.datetime(2024, 8, 8, 9, 59, 16, tzinfo=datetime.timezone.utc),
+            "mp4",
+            datetime.datetime(2024, 8, 8, 9, 59, 0, tzinfo=datetime.timezone.utc),
             id="mp4box_filename_epoch",
         ),
     ],
 )
-def test_timelapse_frame_metadata_uses_segment_orig_ctime(
-    handler: str, file: str, m3u8: str, expected_orig_ctime: datetime.datetime
+def test_metadata_is_sent_before_files_are_published(
+    work: FragmenterWork,
+    folders: WorkFolders,
+    extension: str,
+    expected_orig_ctime: datetime.datetime,
 ) -> None:
-    """The frame is inserted with its segment's timestamp, not the DB insert time."""
-    work = FragmenterWork(
-        "test_camera",
-        "/tmp/temp",
-        "/segments",
-        "/timelapse/test_camera",
-        "/tmp/timelapse/test_camera",
-        MagicMock(),
-    )
-    order = MagicMock()
-    work.output_queue = order.output_queue
+    """Files are inserted with the metadata registered when they appear in storage.
 
-    with (
-        patch.object(work, "_read_m3u8", return_value=m3u8),
-        patch.object(work, "_read_m3u8_mp4box", return_value=m3u8),
-        patch.object(work, "_mp4box_command", return_value=True),
-        patch("viseron.domains.camera.fragmenter_process.sp.run") as mock_run,
-        patch("viseron.domains.camera.fragmenter_process.shutil", order.shutil),
-        patch("viseron.domains.camera.fragmenter_process.os.remove"),
-    ):
-        mock_run.return_value.returncode = 0
-        getattr(work, handler)(file)
+    The frame is inserted with its segment's timestamp, not the DB insert time.
+    """
+    _create_segments(folders, extension)
+    messages = {}
+    work.output_queue.put.side_effect = (  # type: ignore[attr-defined]
+        lambda item: messages.setdefault(
+            os.path.basename(item["path"]), (item, os.path.exists(item["path"]))
+        )
+    )
 
-    frame_path = "/timelapse/test_camera/1723111156.jpg"
-    frame_meta = call.output_queue.put(
-        {"path": frame_path, "orig_ctime": expected_orig_ctime, "duration": None}
-    )
-    assert frame_meta in order.mock_calls
-    # The metadata must be registered before the file appears in the tier
-    frame_move = call.shutil.move(
-        "/tmp/timelapse/test_camera/1723111156.jpg", frame_path
-    )
-    assert order.mock_calls.index(frame_meta) < order.mock_calls.index(frame_move)
-    segment_meta = order.output_queue.put.call_args_list[0].args[0]
+    work.work_input({"cmd": "fragment"})
+
+    segment_meta, segment_published = messages["1723111140.m4s"]
     assert segment_meta["orig_ctime"] == expected_orig_ctime
+    assert not segment_published
+    frame_meta, frame_published = messages["1723111140.jpg"]
+    assert frame_meta == {
+        "path": str(folders.timelapse / "1723111140.jpg"),
+        "orig_ctime": expected_orig_ctime,
+        "duration": None,
+    }
+    assert not frame_published

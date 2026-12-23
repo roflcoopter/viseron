@@ -1331,13 +1331,15 @@ def test_atomic_move_events(vis: MockViseron, db_storage: Mock) -> None:
         TIER_SUBCATEGORY_SEGMENTS,
     )
     tier._event_queue = Queue()
-    db_storage.ignored_files = []
+    db_storage.ignored_files = ["init.mp4"]
     tmp = f"/tier1/{TEMP_FILE_PREFIX}1.m4s.abc"
 
     tier.on_any_event(FileCreatedEvent(tmp))
     tier.on_any_event(FileModifiedEvent(tmp))
     tier.on_any_event(FileMovedEvent(tmp, "/tier1/1.m4s"))
     tier.on_any_event(FileDeletedEvent(tmp))
+    # Ignored files are replaced the same way
+    tier.on_any_event(FileMovedEvent(tmp, "/tier1/init.mp4"))
 
     event = tier._event_queue.get_nowait()
     assert isinstance(event, FileCreatedEvent)

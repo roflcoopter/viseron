@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import datetime
+import errno
+import os
 import pickle
 import shutil
 import tempfile
@@ -10,6 +12,7 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field
 from multiprocessing.context import set_spawning_popen
 from multiprocessing.reduction import ForkingPickler
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 from unittest.mock import MagicMock, Mock, patch
 
@@ -76,6 +79,44 @@ def patch_storage_path() -> Generator[str]:
             yield storage_dir
     finally:
         shutil.rmtree(storage_dir, ignore_errors=True)
+
+
+def truncated_copy(src: str, dst: str) -> None:
+    """Replace shutil.copyfile with a copy that stops halfway without an error."""
+    with open(src, "rb") as src_file, open(dst, "wb") as dst_file:
+        dst_file.write(src_file.read(1))
+
+
+def failing_copy(error: OSError) -> Callable[..., None]:
+    """Return a replacement of shutil.copyfile that fails halfway through a file."""
+
+    def _copy(src: str, dst: str, **_kwargs: Any) -> None:
+        truncated_copy(src, dst)
+        raise error
+
+    return _copy
+
+
+def failing_open(error: OSError) -> Callable[[str, str], None]:
+    """Return a replacement of open that leaves a partial file behind."""
+
+    def _open(path: str, _mode: str) -> None:
+        Path(path).write_bytes(b"partial")
+        raise error
+
+    return _open
+
+
+def replace_across_devices() -> Callable[[str, str], None]:
+    """Return a replacement of os.replace for when each folder is its own device."""
+    replace = os.replace
+
+    def _replace(src: str, dst: str) -> None:
+        if os.path.dirname(src) != os.path.dirname(dst):
+            raise OSError(errno.EXDEV, "Invalid cross-device link")
+        replace(src, dst)
+
+    return _replace
 
 
 class MockComponent(Component):

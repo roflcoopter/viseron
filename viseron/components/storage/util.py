@@ -2,12 +2,19 @@
 
 from __future__ import annotations
 
+import contextlib
+import errno
 import os
+import shutil
 import threading
+import uuid
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+import cv2
+
 from viseron.components.storage.const import (
+    TEMP_FILE_PREFIX,
     TIER_CATEGORY_SNAPSHOTS,
     TIER_SUBCATEGORY_EVENT_CLIPS,
     TIER_SUBCATEGORY_SEGMENTS,
@@ -17,7 +24,10 @@ from viseron.components.storage.const import (
 from viseron.events import EventData
 
 if TYPE_CHECKING:
+    from collections.abc import Iterator
     from types import TracebackType
+
+    import numpy as np
 
     from viseron.components.storage.config import Tier
     from viseron.domains.camera import AbstractCamera, FailedCamera
@@ -53,6 +63,65 @@ def get_snapshots_path(
 def get_timelapse_path(tier: Tier, camera: AbstractCamera | FailedCamera) -> str:
     """Get timelapse path for camera."""
     return os.path.join(tier.path, TIER_SUBCATEGORY_TIMELAPSE, camera.identifier)
+
+
+def _raise_on_size_mismatch(src: str, dst: str) -> None:
+    """Raise if a copy is not complete, soft mounts can truncate without an error."""
+    src_size, dst_size = os.path.getsize(src), os.path.getsize(dst)
+    if src_size != dst_size:
+        raise OSError(f"Copied {dst_size} of {src_size} bytes from {src} to {dst}")
+
+
+@contextlib.contextmanager
+def _replace_when_written(dst: str) -> Iterator[str]:
+    """Yield a temporary file to write, which then replaces dst.
+
+    A rename is only atomic within a filesystem, so the temporary file has to be next
+    to dst. Should it be left behind by a crash, OrphanedFilesCleanup removes it.
+    """
+    directory, filename = os.path.split(dst)
+    os.makedirs(directory, exist_ok=True)
+    tmp_dst = os.path.join(
+        directory, f"{TEMP_FILE_PREFIX}{filename}.{uuid.uuid4().hex}"
+    )
+    try:
+        yield tmp_dst
+        os.replace(tmp_dst, dst)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp_dst)
+        raise
+
+
+def copy_file_atomic(src: str, dst: str) -> None:
+    """Copy src to dst so that dst can only be seen complete."""
+    with _replace_when_written(dst) as tmp_dst:
+        shutil.copyfile(src, tmp_dst)
+        _raise_on_size_mismatch(src, tmp_dst)
+
+
+def move_file_atomic(src: str, dst: str) -> None:
+    """Move src to dst so that dst can only be seen complete.
+
+    A rename needs no free space, so src is only copied when it is on another device.
+    """
+    try:
+        os.replace(src, dst)
+    except OSError as error:
+        if error.errno != errno.EXDEV:
+            raise
+        copy_file_atomic(src, dst)
+        os.remove(src)
+
+
+def write_jpeg_atomic(image: np.ndarray, dst: str) -> None:
+    """Write image to dst so that dst can only be seen complete.
+
+    Raises an OSError on failure, while cv2.imwrite does not tell what went wrong.
+    """
+    _, jpg = cv2.imencode(".jpg", image, [int(cv2.IMWRITE_JPEG_QUALITY), 100])
+    with _replace_when_written(dst) as tmp_dst, open(tmp_dst, "wb") as file:
+        file.write(jpg.tobytes())
 
 
 @dataclass
