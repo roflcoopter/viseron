@@ -38,3 +38,32 @@
 .configVariablesChildren {
   margin-left: 35px;
 }
+
+.configToolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 0;
+}
+
+.configFilter {
+  flex: 1 1 200px;
+  max-width: 400px;
+  padding: 4px 10px;
+  font-size: 14px;
+  color: var(--ifm-font-color-base);
+  background-color: var(--ifm-background-color);
+  border: 1px solid var(--ifm-color-emphasis-400);
+  border-radius: var(--ifm-global-radius);
+}
+
+.configFilter:focus {
+  outline: 2px solid var(--ifm-color-primary);
+  outline-offset: -1px;
+}
+
+.configNoResults {
+  padding: 12px 0;
+  color: var(--ifm-color-emphasis-700);
+}
