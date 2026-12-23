@@ -72,7 +72,7 @@ DESC_TRIGGER_EVENT_RECORDING = (
     "If true, detected motion will trigger an event recording."
 )
 DESC_TRIGGER_RECORDER = "If true, detected motion will start the recorder."
-DEPRECATED_TRIGGER_RECORDER = "Use <code>trigger_event_recording</code> instead."
+DEPRECATED_TRIGGER_RECORDER = "Use 'trigger_event_recording' instead."
 WARNING_TRIGGER_RECORDER = (
     "Config option 'trigger_recorder' is deprecated and will be removed in a future "
     "version. Use 'trigger_event_recording' instead"

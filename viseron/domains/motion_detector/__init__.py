@@ -25,6 +25,11 @@ from viseron.domains.camera.const import (
 )
 from viseron.domains.camera.events import EventCameraEventData
 from viseron.domains.motion_detector.binary_sensor import MotionDetectionBinarySensor
+from viseron.domains.motion_detector.config import (
+    MotionDetectorConfig,
+    MotionDetectorExternalConfig,
+    MotionDetectorScannerConfig,
+)
 from viseron.domains.motion_detector.const import (
     CONFIG_AREA,
     CONFIG_CAMERAS,
@@ -166,7 +171,12 @@ class AbstractMotionDetector(AbstractDomain):
         self,
         vis: Viseron,
         component: str,
-        config: dict[Any, Any],
+        config: (
+            dict[Any, Any]
+            | MotionDetectorConfig
+            | MotionDetectorScannerConfig
+            | MotionDetectorExternalConfig
+        ),
         camera_identifier: str,
     ) -> None:
         self._vis = vis
@@ -194,7 +204,7 @@ class AbstractMotionDetector(AbstractDomain):
         self._vis.register_domain(DOMAIN, self._camera_identifier, self)
 
     @property
-    def trigger_event_recording(self):
+    def trigger_event_recording(self) -> bool:
         """Return if detected motion should start recorder."""
         if (
             CONFIG_TRIGGER_RECORDER
@@ -209,14 +219,14 @@ class AbstractMotionDetector(AbstractDomain):
         ]
 
     @property
-    def recorder_keepalive(self):
+    def recorder_keepalive(self) -> bool:
         """Return if motion should keep a recording going."""
         return self._config[CONFIG_CAMERAS][self._camera.identifier][
             CONFIG_RECORDER_KEEPALIVE
         ]
 
     @property
-    def max_recorder_keepalive(self):
+    def max_recorder_keepalive(self) -> int:
         """Return max seconds that motion is allowed to keep a recording going."""
         return self._config[CONFIG_CAMERAS][self._camera.identifier][
             CONFIG_MAX_RECORDER_KEEPALIVE
@@ -363,7 +373,12 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
     """Abstract motion detector that works by scanning frames."""
 
     def __init__(
-        self, vis: Viseron, component, config, camera_identifier, color_format="gray"
+        self,
+        vis: Viseron,
+        component: str,
+        config: dict[Any, Any] | MotionDetectorScannerConfig,
+        camera_identifier: str,
+        color_format: str = "gray",
     ) -> None:
         super().__init__(vis, component, config, camera_identifier)
 
@@ -375,7 +390,7 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
             config[CONFIG_CAMERAS][camera_identifier][CONFIG_WIDTH],
             config[CONFIG_CAMERAS][camera_identifier][CONFIG_HEIGHT],
         )
-        self._consecutive_frames = config[CONFIG_CAMERAS][camera_identifier][
+        self._consecutive_frames: int = config[CONFIG_CAMERAS][camera_identifier][
             CONFIG_CONSECUTIVE_FRAMES
         ]
         self._consecutive_motion_frames = 0
@@ -429,12 +444,7 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
         """Filter motion."""
         self._logger.debug("Max motion area: %s", contours.max_area)
 
-        motion_detected = (
-            contours.max_area
-            > self._config[CONFIG_CAMERAS][self._camera.identifier][CONFIG_AREA]
-        )
-
-        if motion_detected:
+        if contours.max_area > self.area:
             self._consecutive_motion_frames += 1
         else:
             self._consecutive_motion_frames = 0
@@ -497,7 +507,7 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
         return self._mask
 
     @property
-    def area(self):
+    def area(self) -> float:
         """Return motion detector area."""
         return self._config[CONFIG_CAMERAS][self._camera.identifier][CONFIG_AREA]
 
@@ -550,7 +560,7 @@ class AbstractMotionDetectorExternal(AbstractMotionDetector):
         self,
         vis: Viseron,
         component: str,
-        config: dict[Any, Any],
+        config: dict[Any, Any] | MotionDetectorExternalConfig,
         camera_identifier: str,
     ) -> None:
         super().__init__(vis, component, config, camera_identifier)
