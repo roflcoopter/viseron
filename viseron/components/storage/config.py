@@ -36,6 +36,7 @@ from viseron.components.storage.const import (
     CONFIG_PATH,
     CONFIG_POLL,
     CONFIG_RECORDER,
+    CONFIG_RETRY_FAILED_MOVES,
     CONFIG_SECONDS,
     CONFIG_SNAPSHOTS,
     CONFIG_TIERS,
@@ -68,6 +69,7 @@ from viseron.components.storage.const import (
     DEFAULT_POLL,
     DEFAULT_RECORDER,
     DEFAULT_RECORDER_TIERS,
+    DEFAULT_RETRY_FAILED_MOVES,
     DEFAULT_SECONDS,
     DEFAULT_SNAPSHOTS,
     DEFAULT_SNAPSHOTS_TIERS,
@@ -115,6 +117,7 @@ from viseron.components.storage.const import (
     DESC_POLL,
     DESC_RECORDER,
     DESC_RECORDER_TIERS,
+    DESC_RETRY_FAILED_MOVES,
     DESC_SNAPSHOTS,
     DESC_SNAPSHOTS_TIERS,
     DESC_TIER_CHECK_BATCH_SIZE,
@@ -297,6 +300,9 @@ class Tier(ConfigModel):
         default=DEFAULT_MOVE_ON_SHUTDOWN, description=DESC_MOVE_ON_SHUTDOWN
     )
     drain: bool = Field(default=DEFAULT_DRAIN, description=DESC_DRAIN)
+    retry_failed_moves: bool = Field(
+        default=DEFAULT_RETRY_FAILED_MOVES, description=DESC_RETRY_FAILED_MOVES
+    )
     check_interval: Annotated[CheckInterval, NoneToDict] = Field(
         default=DEFAULT_CHECK_INTERVAL,
         validate_default=True,
@@ -688,6 +694,11 @@ TIER_SCHEMA_SNAPSHOTS = TIER_SCHEMA_BASE.extend(
             description=DESC_DRAIN,
         ): bool,
         vol.Optional(
+            CONFIG_RETRY_FAILED_MOVES,
+            default=DEFAULT_RETRY_FAILED_MOVES,
+            description=DESC_RETRY_FAILED_MOVES,
+        ): bool,
+        vol.Optional(
             CONFIG_CHECK_INTERVAL,
             default=DEFAULT_CHECK_INTERVAL,
             description=DESC_CHECK_INTERVAL,
@@ -739,6 +750,11 @@ TIER_SCHEMA_RECORDER = vol.Schema(
             CONFIG_DRAIN,
             default=DEFAULT_DRAIN,
             description=DESC_DRAIN,
+        ): bool,
+        vol.Optional(
+            CONFIG_RETRY_FAILED_MOVES,
+            default=DEFAULT_RETRY_FAILED_MOVES,
+            description=DESC_RETRY_FAILED_MOVES,
         ): bool,
         vol.Optional(
             CONFIG_CHECK_INTERVAL,

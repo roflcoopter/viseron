@@ -10,6 +10,8 @@ from sqlalchemy import create_engine, make_url
 
 COMPONENT: Final = "storage"
 
+TEMP_FILE_PREFIX: Final = ".viseron-tmp-"
+
 
 def _database_url(url: str) -> str:
     """Pin plain postgresql:// URLs to psycopg2, the driver Viseron ships."""
@@ -92,6 +94,7 @@ CONFIG_PATH: Final = "path"
 CONFIG_POLL: Final = "poll"
 CONFIG_MOVE_ON_SHUTDOWN: Final = "move_on_shutdown"
 CONFIG_DRAIN: Final = "drain"
+CONFIG_RETRY_FAILED_MOVES: Final = "retry_failed_moves"
 CONFIG_CHECK_INTERVAL: Final = "check_interval"
 CONFIG_MIN_SIZE: Final = "min_size"
 CONFIG_MAX_SIZE: Final = "max_size"
@@ -151,6 +154,7 @@ DEFAULT_MOTION_DETECTOR: Final = None
 DEFAULT_POLL = False
 DEFAULT_MOVE_ON_SHUTDOWN = False
 DEFAULT_DRAIN = False
+DEFAULT_RETRY_FAILED_MOVES = False
 DEFAULT_CHECK_INTERVAL: Final = {
     CONFIG_MINUTES: 1,
 }
@@ -272,6 +276,13 @@ DESC_DRAIN = (
     "stress on storage devices by moving files in larger batches. "
     "Note that when using drain together with event recordings, partial moves of files "
     "will still occur."
+)
+DESC_RETRY_FAILED_MOVES = (
+    "Keep a file in this tier when it fails to move to the next tier, for instance "
+    "during a network outage, and try again on the next tier check. "
+    "If disabled, the file is deleted. "
+    "Note that if enabled, this tier grows past its limits for as long as the next "
+    "tier is unreachable, which can fill up the disk and stop new recordings."
 )
 DESC_CHECK_INTERVAL = "How often to check for files to move to the next tier."
 DESC_CHECK_INTERVAL_DAYS = "Days between checks for files to move/delete."
