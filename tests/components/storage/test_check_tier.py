@@ -18,6 +18,7 @@ from sqlalchemy import insert, select, update
 from viseron.components.storage.check_tier import (
     FILES_DTYPE,
     Worker,
+    delete_file,
     get_continuous_files_to_move,
     get_files_to_move,
     get_recordings_to_move,
@@ -1455,6 +1456,48 @@ def _move_paths(
 def _row_paths(get_db_session: sessionmaker[Session]) -> list[str]:
     with get_db_session() as session:
         return list(session.execute(select(Files.path)).scalars())
+
+
+def test_delete_file(tmp_path: Path, get_db_session: sessionmaker[Session]) -> None:
+    """Test that a file is deleted together with its row."""
+    path, _ = _move_paths(tmp_path, get_db_session)
+
+    delete_file(get_db_session, str(path), LOGGER)
+
+    assert not path.exists()
+    assert not _row_paths(get_db_session)
+
+
+def test_delete_missing_file(
+    tmp_path: Path, get_db_session: sessionmaker[Session]
+) -> None:
+    """Test that the row of a file that is gone is deleted."""
+    path, _ = _move_paths(tmp_path, get_db_session)
+    path.unlink()
+
+    with pytest.raises(FileNotFoundError):
+        delete_file(get_db_session, str(path), LOGGER)
+
+    assert not _row_paths(get_db_session)
+
+
+def test_delete_file_failure_keeps_row(
+    tmp_path: Path, get_db_session: sessionmaker[Session]
+) -> None:
+    """Test that a file that can't be deleted is still known, and can be played.
+
+    A disk with errors is often mounted as read-only until the next restart.
+    """
+    path, _ = _move_paths(tmp_path, get_db_session)
+
+    with (
+        patch.object(os, "remove", side_effect=OSError(errno.EROFS, "Read-only")),
+        pytest.raises(OSError, match="Read-only"),
+    ):
+        delete_file(get_db_session, str(path), LOGGER)
+
+    assert path.read_bytes() == FILE_CONTENT
+    assert _row_paths(get_db_session) == [str(path)]
 
 
 def test_move_file(tmp_path: Path, get_db_session: sessionmaker[Session]) -> None:

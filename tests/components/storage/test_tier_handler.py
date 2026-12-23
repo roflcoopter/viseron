@@ -1068,6 +1068,39 @@ def test_file_key_resolvable_before_destination_is_observed(
 
 
 @pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
+def test_move_past_a_tier(
+    vis: MockViseron,
+    db_storage: Mock,
+    tmp_path: Path,
+    observer_order: tuple[str, str],
+) -> None:
+    """A file that skips a tier is registered in the tier that it ends up in.
+
+    A tier is skipped when it does not store that type of recording.
+    """
+    tier0, tier2 = (
+        _make_bare_tier_handler(
+            TierHandler,
+            vis,
+            db_storage,
+            tier_id,
+            os.path.join(tmp_path, f"tier{tier_id}"),
+            TIER_CATEGORY_RECORDER,
+            TIER_SUBCATEGORY_SEGMENTS,
+        )
+        for tier_id in (0, 2)
+    )
+    src = _create_file(_tier_file(tier0, "1.m4s"))
+    tier0._on_created(FileCreatedEvent(src))
+
+    _simulate_move(vis, db_storage, tier0, tier2, "1.m4s", observer_order)
+
+    with db_storage.get_session() as session:
+        rows = session.execute(select(Files.path, Files.tier_id, Files.tier_path)).all()
+    assert rows == [(_tier_file(tier2, "1.m4s"), 2, tier2.tier.path)]
+
+
+@pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
 def test_move_dispatches_file_created(
     vis: MockViseron,
     db_storage: Mock,

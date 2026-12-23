@@ -60,6 +60,9 @@ LOG_THROTTLE_SECONDS = 5
 
 BATCH_SIZE = 100
 
+# Files get their row once they are complete, so newer files are not orphaned
+ORPHANED_FILE_MIN_AGE = datetime.timedelta(minutes=5).total_seconds()
+
 
 @dataclass(frozen=True)
 class CleanupJobConfig:
@@ -274,6 +277,14 @@ class BaseTableCleanupJob(BaseCleanupJob):
         )
 
 
+def _is_old_file(path: str) -> bool:
+    """Return if a file exists and is old enough to be considered orphaned."""
+    try:
+        return time.time() - os.path.getmtime(path) > ORPHANED_FILE_MIN_AGE
+    except FileNotFoundError:
+        return False
+
+
 class OrphanedFilesCleanup(BaseCleanupJob):
     """Cleanup job that removes files with no corresponding database records.
 
@@ -322,7 +333,7 @@ class OrphanedFilesCleanup(BaseCleanupJob):
                         file_exists = session.execute(
                             select(Files).where(Files.path == file_path)
                         ).first()
-                        if not file_exists and os.path.exists(file_path):
+                        if not file_exists and _is_old_file(file_path):
                             os.remove(file_path)
                             LOGGER.debug("%s deleted %s", runner.name, file_path)
                             deleted_count += 1

@@ -894,15 +894,17 @@ def delete_file(
     path: str,
     logger: logging.Logger,
 ) -> None:
-    """Delete file."""
+    """Delete a file and its row, or neither of them if the file can't be deleted."""
     logger.debug("Deleting file %s", path)
-    _delete_row(get_session, path)
-
-    try:
-        os.remove(path)
-    except FileNotFoundError as error:
-        logger.debug(f"Failed to delete file {path}: {error}")
-        raise error
+    with get_session() as session:
+        session.execute(delete(Files).where(Files.path == path))
+        try:
+            os.remove(path)
+        except FileNotFoundError as error:
+            logger.debug(f"Failed to delete file {path}: {error}")
+            session.commit()
+            raise
+        session.commit()
 
 
 def _file_is_missing(path: str) -> bool:
