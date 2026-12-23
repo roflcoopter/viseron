@@ -18,7 +18,7 @@ from viseron.components.darknet.const import (
 from viseron.components.edgetpu.const import (
     COMPONENT as EDGETPU_COMPONENT,
     CONFIG_LABEL_PATH as EDGETPU_CONFIG_LABEL_PATH,
-    DEFAULT_CLASSIFIER_LABEL_PATH,
+    DEFAULT_DETECTOR_LABEL_PATH,
 )
 from viseron.components.hailo.const import (
     COMPONENT as HAILO_COMPONENT,
@@ -134,7 +134,9 @@ def get_available_labels(
         return _load_labels_from_file(label_path)
 
     if component_name == EDGETPU_COMPONENT:
-        label_path = DEFAULT_CLASSIFIER_LABEL_PATH
+        # Only called for the object_detector domain, so fall back to the
+        # detector label file and not the image classification one
+        label_path = DEFAULT_DETECTOR_LABEL_PATH
         if domain_config and EDGETPU_CONFIG_LABEL_PATH in domain_config:
             label_path = domain_config[EDGETPU_CONFIG_LABEL_PATH]
         return _load_labels_from_file(label_path)
