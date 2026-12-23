@@ -39,6 +39,7 @@ EVERY_KEY = {
                     "poll": True,
                     "move_on_shutdown": True,
                     "drain": True,
+                    "retry_failed_moves": True,
                     "check_interval": {
                         "days": 1,
                         "hours": 2,
@@ -67,6 +68,7 @@ EVERY_KEY = {
                     "poll": True,
                     "move_on_shutdown": True,
                     "drain": True,
+                    "retry_failed_moves": True,
                     "check_interval": {"seconds": 30},
                     "min_size": {"gb": 1, "mb": 2},
                     "max_size": {"gb": 3, "mb": 4},
@@ -89,6 +91,7 @@ EVERY_KEY = {
                     "poll": True,
                     "move_on_shutdown": True,
                     "drain": True,
+                    "retry_failed_moves": True,
                     "check_interval": {"minutes": 5},
                     "min_size": {"gb": 1},
                     "max_size": {"mb": 4},
@@ -291,6 +294,7 @@ DEFAULT_TIER = {
     "poll": False,
     "move_on_shutdown": False,
     "drain": False,
+    "retry_failed_moves": False,
     "check_interval": {"days": 0, "hours": 0, "minutes": 1, "seconds": 0},
 }
 

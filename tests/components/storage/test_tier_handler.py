@@ -10,13 +10,19 @@ import shutil
 import threading
 import time
 from dataclasses import dataclass
+from queue import Queue
 from typing import TYPE_CHECKING, Any, Literal, TypeVar, cast
 from unittest.mock import MagicMock, Mock, patch
 
 import numpy as np
 import pytest
 from sqlalchemy import event, insert, select, text
-from watchdog.events import FileCreatedEvent, FileDeletedEvent
+from watchdog.events import (
+    FileCreatedEvent,
+    FileDeletedEvent,
+    FileModifiedEvent,
+    FileMovedEvent,
+)
 
 from viseron.components.storage import TIER_CATEGORIES, Storage
 from viseron.components.storage.config import RecorderTier, Tier
@@ -24,14 +30,17 @@ from viseron.components.storage.const import (
     COMPONENT as STORAGE_COMPONENT,
     CONFIG_RECORDER,
     LATEST_SNAPSHOT_FILENAME,
+    TEMP_FILE_PREFIX,
     TIER_CATEGORY_RECORDER,
     TIER_CATEGORY_SNAPSHOTS,
+    TIER_SUBCATEGORY_EVENT_CLIPS,
     TIER_SUBCATEGORY_FACE_RECOGNITION,
     TIER_SUBCATEGORY_IMAGE_CLASSIFICATION,
     TIER_SUBCATEGORY_LICENSE_PLATE_RECOGNITION,
     TIER_SUBCATEGORY_MOTION_DETECTOR,
     TIER_SUBCATEGORY_OBJECT_DETECTOR,
     TIER_SUBCATEGORY_SEGMENTS,
+    TIER_SUBCATEGORY_THUMBNAILS,
 )
 from viseron.components.storage.models import (
     Files,
@@ -72,6 +81,7 @@ from tests.common import BaseTestWithRecordings
 from tests.components.ffmpeg.common import camera_config
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
 
     from numpy._typing._array_like import NDArray
@@ -116,7 +126,7 @@ def test_handle_file_move(mock_move_file: Mock, vis: MockViseron) -> None:
     """Test handle_file."""
     tier_1_file = "/tmp/tier1/file1"
     tier_2_file = "/tmp/tier2/file1"
-    tier_1 = Tier(path="/tmp/tier1/")
+    tier_1 = Tier(path="/tmp/tier1/", retry_failed_moves=True)
     tier_2 = Tier(path="/tmp/tier2/")
     storage = MagicMock()
     session = MagicMock()
@@ -147,6 +157,7 @@ def test_handle_file_move(mock_move_file: Mock, vis: MockViseron) -> None:
         tier_2_file,
         "/tmp/tier2/",
         logger,
+        retry_failed_moves=True,
     )
 
 
@@ -1187,6 +1198,206 @@ def test_move_file_without_row_only_deletes(
     db_storage.tier_check_worker_send_command.assert_called_once_with(
         DataItemDeleteFile(cmd="delete_file", src=src), callback=None
     )
+
+
+@pytest.mark.parametrize(
+    "retry_failed_moves",
+    [pytest.param(True, id="retry"), pytest.param(False, id="no_retry")],
+)
+def test_move_file_sends_retry_setting(
+    vis: MockViseron, db_storage: Mock, tmp_path: Path, retry_failed_moves: bool
+) -> None:
+    """Test that the subprocess is told what to do with a file it fails to move."""
+    tier0, tier1 = _two_tiers(
+        TierHandler,
+        vis,
+        db_storage,
+        tmp_path,
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_SEGMENTS,
+    )
+    src = _create_file(_tier_file(tier0, "1.m4s"))
+    tier0._on_created(FileCreatedEvent(src))
+    dst = _tier_file(tier1, "1.m4s")
+
+    move_file(
+        vis,
+        db_storage,
+        db_storage.get_session,
+        "test",
+        0,
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_SEGMENTS,
+        src,
+        dst,
+        tier1.tier.path,
+        logging.getLogger(__name__),
+        retry_failed_moves=retry_failed_moves,
+    )
+
+    assert db_storage.tier_check_worker_send_command.call_args.args[0] == (
+        DataItemMoveFile(
+            cmd="move_file", src=src, dst=dst, retry_failed_moves=retry_failed_moves
+        )
+    )
+
+
+def test_atomic_move_events(vis: MockViseron, db_storage: Mock) -> None:
+    """Test that a temporary file is only seen as its destination being created."""
+    tier = _make_bare_tier_handler(
+        TierHandler,
+        vis,
+        db_storage,
+        1,
+        "/tier1",
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_SEGMENTS,
+    )
+    tier._event_queue = Queue()
+    db_storage.ignored_files = []
+    tmp = f"/tier1/{TEMP_FILE_PREFIX}1.m4s.abc"
+
+    tier.on_any_event(FileCreatedEvent(tmp))
+    tier.on_any_event(FileModifiedEvent(tmp))
+    tier.on_any_event(FileMovedEvent(tmp, "/tier1/1.m4s"))
+    tier.on_any_event(FileDeletedEvent(tmp))
+
+    event = tier._event_queue.get_nowait()
+    assert isinstance(event, FileCreatedEvent)
+    assert event.src_path == "/tier1/1.m4s"
+    assert tier._event_queue.empty()
+
+
+def test_created_file_already_gone(
+    vis: MockViseron, db_storage: Mock, tmp_path: Path
+) -> None:
+    """Test that a file removed before its created event is handled gets no row."""
+    tier = _make_bare_tier_handler(
+        TierHandler,
+        vis,
+        db_storage,
+        1,
+        os.path.join(tmp_path, "tier1"),
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_SEGMENTS,
+    )
+
+    tier._on_created(FileCreatedEvent(_tier_file(tier, "1.m4s")))
+
+    assert not _file_keys(db_storage)
+
+
+@pytest.mark.parametrize("observer_order", OBSERVER_ORDERS)
+def test_failed_duplicate_move_keeps_file_key(
+    vis: MockViseron,
+    db_storage: Mock,
+    tmp_path: Path,
+    observer_order: tuple[str, str],
+) -> None:
+    """Test that a second move of a file failing does not strip the first of its key.
+
+    A tier check can queue a file again while its move is still pending. The duplicate
+    fails on the missing source, possibly before the destination is observed.
+    """
+    tier0, tier1 = _two_tiers(
+        TierHandler,
+        vis,
+        db_storage,
+        tmp_path,
+        TIER_CATEGORY_RECORDER,
+        TIER_SUBCATEGORY_SEGMENTS,
+    )
+    src = _create_file(_tier_file(tier0, "1.m4s"))
+    tier0._on_created(FileCreatedEvent(src))
+    original_key = _file_keys(db_storage)[src]
+    dst = _tier_file(tier1, "1.m4s")
+    observers = {
+        "created": lambda: tier1._on_created(FileCreatedEvent(dst)),
+        "deleted": lambda: tier0._on_deleted(FileDeletedEvent(src)),
+    }
+
+    _start_move(vis, db_storage, tier0, tier1, "1.m4s")
+    callback = db_storage.tier_check_worker_send_command.call_args.kwargs["callback"]
+    callback(DataItemMoveFile(cmd="move_file", src=src, dst=dst, error="boom"))
+    for observer in observer_order:
+        observers[observer]()
+
+    assert _file_keys(db_storage) == {dst: original_key}
+
+
+RECORDING_FILE_MOVERS = [
+    pytest.param(
+        ThumbnailTierHandler,
+        ThumbnailTierHandler.move_thumbnail,
+        TIER_SUBCATEGORY_THUMBNAILS,
+        "thumbnail_path",
+        id="thumbnail",
+    ),
+    pytest.param(
+        EventClipTierHandler,
+        EventClipTierHandler.move_event_clip,
+        TIER_SUBCATEGORY_EVENT_CLIPS,
+        "clip_path",
+        id="event_clip",
+    ),
+]
+
+
+@pytest.mark.parametrize(
+    ("handler_class", "mover", "subcategory", "column"), RECORDING_FILE_MOVERS
+)
+@pytest.mark.parametrize(
+    ("file_tier", "moving_tier", "next_tier", "expected_commands"),
+    [
+        pytest.param(0, 0, 1, ["move_file"], id="in_tier_is_moved"),
+        # Reported again by a later tier check, as some of its segments failed to move
+        pytest.param(1, 0, 1, [], id="already_moved_is_left_alone"),
+        # Left behind by a failed move, and removed once the recording expires
+        pytest.param(0, 1, None, ["delete_file"], id="left_behind_is_deleted"),
+    ],
+)
+def test_move_recording_file(
+    vis: MockViseron,
+    db_storage: Mock,
+    tmp_path: Path,
+    handler_class: type[ThumbnailTierHandler | EventClipTierHandler],
+    mover: Callable[..., None],
+    subcategory: str,
+    column: str,
+    file_tier: int,
+    moving_tier: int,
+    next_tier: int | None,
+    expected_commands: list[str],
+) -> None:
+    """Test that the thumbnail and event clip of a recording only move from its tier."""
+    tiers = _two_tiers(
+        handler_class, vis, db_storage, tmp_path, TIER_CATEGORY_RECORDER, subcategory
+    )
+    tier_configs = {0: tiers[0].tier, 1: tiers[1].tier, None: None}
+    db_storage.camera_requested_files_count = {"test": Mock(filenames=[])}
+    path = _create_file(_tier_file(tiers[file_tier], "1.jpg"))
+    TierHandler._on_created(tiers[file_tier], FileCreatedEvent(path))
+    with db_storage.get_session() as session:
+        recording_id = session.execute(
+            insert(Recordings)
+            .values(
+                camera_identifier="test",
+                start_time=utcnow(),
+                adjusted_start_time=utcnow(),
+                **{column: path},
+            )
+            .returning(Recordings.id)
+        ).scalar_one()
+        session.commit()
+
+    mover(tiers[moving_tier], recording_id, tier_configs[next_tier])
+
+    commands = [
+        call.args[0].cmd
+        for call in db_storage.tier_check_worker_send_command.call_args_list
+    ]
+    assert commands == expected_commands
+    assert list(_file_keys(db_storage)) == [path]
 
 
 def test_new_files_get_distinct_file_keys(

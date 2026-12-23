@@ -87,6 +87,7 @@ class DataItemMoveFile:
     cmd: Literal["move_file"]
     src: str
     dst: str
+    retry_failed_moves: bool = False
     callback_id: str | None = None
     error: str | None = None
 

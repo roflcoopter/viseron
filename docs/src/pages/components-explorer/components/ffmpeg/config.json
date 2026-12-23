@@ -954,6 +954,13 @@
                               "default": false
                             },
                             {
+                              "type": "boolean",
+                              "name": "retry_failed_moves",
+                              "description": "Keep a file in this tier when it fails to move to the next tier, for instance during a network outage, and try again on the next tier check. If disabled, the file is deleted. Note that if enabled, this tier grows past its limits for as long as the next tier is unreachable, which can fill up the disk and stop new recordings.",
+                              "optional": true,
+                              "default": false
+                            },
+                            {
                               "type": "map",
                               "value": [
                                 {
@@ -1392,6 +1399,13 @@
                               "default": false
                             },
                             {
+                              "type": "boolean",
+                              "name": "retry_failed_moves",
+                              "description": "Keep a file in this tier when it fails to move to the next tier, for instance during a network outage, and try again on the next tier check. If disabled, the file is deleted. Note that if enabled, this tier grows past its limits for as long as the next tier is unreachable, which can fill up the disk and stop new recordings.",
+                              "optional": true,
+                              "default": false
+                            },
+                            {
                               "type": "map",
                               "value": [
                                 {
@@ -1581,6 +1595,13 @@
                                   "type": "boolean",
                                   "name": "drain",
                                   "description": "When a tier limit is reached, move all files to the next tier. If disabled, only move the files that exceed the limit. By using drain together with a smaller RAM disk as the first tier, you reduce the stress on storage devices by moving files in larger batches. Note that when using drain together with event recordings, partial moves of files will still occur.",
+                                  "optional": true,
+                                  "default": false
+                                },
+                                {
+                                  "type": "boolean",
+                                  "name": "retry_failed_moves",
+                                  "description": "Keep a file in this tier when it fails to move to the next tier, for instance during a network outage, and try again on the next tier check. If disabled, the file is deleted. Note that if enabled, this tier grows past its limits for as long as the next tier is unreachable, which can fill up the disk and stop new recordings.",
                                   "optional": true,
                                   "default": false
                                 },
@@ -1784,6 +1805,13 @@
                                   "default": false
                                 },
                                 {
+                                  "type": "boolean",
+                                  "name": "retry_failed_moves",
+                                  "description": "Keep a file in this tier when it fails to move to the next tier, for instance during a network outage, and try again on the next tier check. If disabled, the file is deleted. Note that if enabled, this tier grows past its limits for as long as the next tier is unreachable, which can fill up the disk and stop new recordings.",
+                                  "optional": true,
+                                  "default": false
+                                },
+                                {
                                   "type": "map",
                                   "value": [
                                     {
@@ -1979,6 +2007,13 @@
                                   "type": "boolean",
                                   "name": "drain",
                                   "description": "When a tier limit is reached, move all files to the next tier. If disabled, only move the files that exceed the limit. By using drain together with a smaller RAM disk as the first tier, you reduce the stress on storage devices by moving files in larger batches. Note that when using drain together with event recordings, partial moves of files will still occur.",
+                                  "optional": true,
+                                  "default": false
+                                },
+                                {
+                                  "type": "boolean",
+                                  "name": "retry_failed_moves",
+                                  "description": "Keep a file in this tier when it fails to move to the next tier, for instance during a network outage, and try again on the next tier check. If disabled, the file is deleted. Note that if enabled, this tier grows past its limits for as long as the next tier is unreachable, which can fill up the disk and stop new recordings.",
                                   "optional": true,
                                   "default": false
                                 },
@@ -2182,6 +2217,13 @@
                                   "default": false
                                 },
                                 {
+                                  "type": "boolean",
+                                  "name": "retry_failed_moves",
+                                  "description": "Keep a file in this tier when it fails to move to the next tier, for instance during a network outage, and try again on the next tier check. If disabled, the file is deleted. Note that if enabled, this tier grows past its limits for as long as the next tier is unreachable, which can fill up the disk and stop new recordings.",
+                                  "optional": true,
+                                  "default": false
+                                },
+                                {
                                   "type": "map",
                                   "value": [
                                     {
@@ -2377,6 +2419,13 @@
                                   "type": "boolean",
                                   "name": "drain",
                                   "description": "When a tier limit is reached, move all files to the next tier. If disabled, only move the files that exceed the limit. By using drain together with a smaller RAM disk as the first tier, you reduce the stress on storage devices by moving files in larger batches. Note that when using drain together with event recordings, partial moves of files will still occur.",
+                                  "optional": true,
+                                  "default": false
+                                },
+                                {
+                                  "type": "boolean",
+                                  "name": "retry_failed_moves",
+                                  "description": "Keep a file in this tier when it fails to move to the next tier, for instance during a network outage, and try again on the next tier check. If disabled, the file is deleted. Note that if enabled, this tier grows past its limits for as long as the next tier is unreachable, which can fill up the disk and stop new recordings.",
                                   "optional": true,
                                   "default": false
                                 },
@@ -2582,6 +2631,13 @@
                               "type": "boolean",
                               "name": "drain",
                               "description": "When a tier limit is reached, move all files to the next tier. If disabled, only move the files that exceed the limit. By using drain together with a smaller RAM disk as the first tier, you reduce the stress on storage devices by moving files in larger batches. Note that when using drain together with event recordings, partial moves of files will still occur.",
+                              "optional": true,
+                              "default": false
+                            },
+                            {
+                              "type": "boolean",
+                              "name": "retry_failed_moves",
+                              "description": "Keep a file in this tier when it fails to move to the next tier, for instance during a network outage, and try again on the next tier check. If disabled, the file is deleted. Note that if enabled, this tier grows past its limits for as long as the next tier is unreachable, which can fill up the disk and stop new recordings.",
                               "optional": true,
                               "default": false
                             },

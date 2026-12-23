@@ -1,12 +1,19 @@
 """Test the query functions."""
 
+from __future__ import annotations
+
 import datetime
-from typing import Any
-from unittest.mock import patch
+import errno
+import logging
+import os
+import shutil
+from typing import TYPE_CHECKING, Any
+from unittest.mock import DEFAULT, patch
 
 import numpy as np
+import pytest
 from croniter import croniter
-from sqlalchemy import update
+from sqlalchemy import insert, select, update
 
 from viseron.components.storage.check_tier import (
     FILES_DTYPE,
@@ -16,13 +23,21 @@ from viseron.components.storage.check_tier import (
     get_recordings_to_move,
     load_recordings,
     load_tier,
+    move_file,
 )
-from viseron.components.storage.models import Recordings
+from viseron.components.storage.models import Files, Recordings
 from viseron.components.storage.storage_subprocess import DataItem
 from viseron.const import CAMERA_SEGMENT_DURATION
 from viseron.domains.camera.schedule import schedule_active
+from viseron.helpers import utcnow
 
 from tests.common import BaseTestWithRecordings
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
+    from pathlib import Path
+
+    from sqlalchemy.orm import Session, sessionmaker
 
 # Active for a single minute per year, so effectively never
 NEVER_ACTIVE_SCHEDULE = [{"start": "0 0 1 1 *", "end": "1 0 1 1 *"}]
@@ -1385,3 +1400,198 @@ class TestCheckTierIntegration(BaseTestWithRecordings):
         assert item.data is not None
         assert len(item.data) == len(expected)
         assert list(item.data["id"]) == list(expected["id"])
+
+
+LOGGER = logging.getLogger(__name__)
+FILE_CONTENT = b"data"
+RETRY_FAILED_MOVES = [
+    pytest.param(True, id="retry"),
+    pytest.param(False, id="no_retry"),
+]
+
+
+def _truncated_copy(_src: str, dst: str) -> None:
+    """Replace shutil.copyfile with a copy that stops halfway without an error."""
+    with open(dst, "wb") as file:
+        file.write(FILE_CONTENT[:1])
+
+
+def _failing_copy(error: OSError) -> Callable[[str, str], None]:
+    """Return a replacement of shutil.copyfile that fails halfway through a file."""
+
+    def _copy(src: str, dst: str) -> None:
+        _truncated_copy(src, dst)
+        raise error
+
+    return _copy
+
+
+def _move_paths(
+    tmp_path: Path, get_db_session: sessionmaker[Session]
+) -> tuple[Path, Path]:
+    """Create a source file with a row, returning the source and destination paths."""
+    src = tmp_path / "tier0" / "segments" / "1.m4s"
+    src.parent.mkdir(parents=True)
+    src.write_bytes(FILE_CONTENT)
+    with get_db_session() as session:
+        session.execute(
+            insert(Files).values(
+                tier_id=0,
+                tier_path=str(tmp_path / "tier0"),
+                camera_identifier="test",
+                category="recorder",
+                subcategory="segments",
+                path=str(src),
+                directory=str(src.parent),
+                filename=src.name,
+                size=len(FILE_CONTENT),
+                orig_ctime=utcnow(),
+            )
+        )
+        session.commit()
+    return src, tmp_path / "tier1" / "segments" / "1.m4s"
+
+
+def _row_paths(get_db_session: sessionmaker[Session]) -> list[str]:
+    with get_db_session() as session:
+        return list(session.execute(select(Files.path)).scalars())
+
+
+def test_move_file(tmp_path: Path, get_db_session: sessionmaker[Session]) -> None:
+    """Test that the destination is complete and no temporary file is left behind."""
+    src, dst = _move_paths(tmp_path, get_db_session)
+
+    move_file(get_db_session, str(src), str(dst), LOGGER, retry_failed_moves=False)
+
+    assert not src.exists()
+    assert dst.read_bytes() == FILE_CONTENT
+    assert os.listdir(dst.parent) == [dst.name]
+
+
+def test_move_file_to_destination_rejecting_chmod(
+    tmp_path: Path, get_db_session: sessionmaker[Session]
+) -> None:
+    """Test that a mount where permissions can't be set still gets the file."""
+    src, dst = _move_paths(tmp_path, get_db_session)
+
+    with patch.object(os, "chmod", side_effect=PermissionError(errno.EPERM, "chmod")):
+        move_file(get_db_session, str(src), str(dst), LOGGER, retry_failed_moves=False)
+
+    assert not src.exists()
+    assert dst.read_bytes() == FILE_CONTENT
+
+
+@pytest.mark.parametrize(
+    "copy_side_effect",
+    [
+        pytest.param(_failing_copy(OSError(errno.EIO, "I/O")), id="io_error"),
+        pytest.param(_failing_copy(OSError(errno.EHOSTDOWN, "Down")), id="host_down"),
+        pytest.param(_truncated_copy, id="truncated_copy"),
+        # The destination folder went away, which must not be taken for a missing source
+        pytest.param(FileNotFoundError(errno.ENOENT, "Gone"), id="destination_gone"),
+    ],
+)
+def test_move_file_failure_keeps_source_for_retry(
+    copy_side_effect: Callable[[str, str], None] | OSError,
+    tmp_path: Path,
+    get_db_session: sessionmaker[Session],
+) -> None:
+    """Test that a failed copy leaves the source for the retry, and no partial file."""
+    src, dst = _move_paths(tmp_path, get_db_session)
+
+    with (
+        patch.object(shutil, "copyfile", side_effect=copy_side_effect),
+        pytest.raises(OSError),  # noqa: PT011
+    ):
+        move_file(get_db_session, str(src), str(dst), LOGGER, retry_failed_moves=True)
+
+    assert src.read_bytes() == FILE_CONTENT
+    assert _row_paths(get_db_session) == [str(src)]
+    assert os.listdir(dst.parent) == []
+
+
+@pytest.mark.parametrize(
+    ("retry_failed_moves", "copy_side_effect"),
+    [
+        pytest.param(False, _failing_copy(OSError(errno.EIO, "I/O")), id="io_error"),
+        pytest.param(False, _truncated_copy, id="truncated_copy"),
+        # Waiting for a full destination would back up files in the source tier
+        pytest.param(True, _failing_copy(OSError(errno.ENOSPC, "Full")), id="no_space"),
+        pytest.param(True, _failing_copy(OSError(errno.EDQUOT, "Quota")), id="quota"),
+    ],
+)
+def test_move_file_failure_drops_source(
+    retry_failed_moves: bool,
+    copy_side_effect: Callable[[str, str], None],
+    tmp_path: Path,
+    get_db_session: sessionmaker[Session],
+) -> None:
+    """Test that a failed copy that is not retried frees the space in the source."""
+    src, dst = _move_paths(tmp_path, get_db_session)
+
+    with (
+        patch.object(shutil, "copyfile", side_effect=copy_side_effect),
+        pytest.raises(OSError),  # noqa: PT011
+    ):
+        move_file(
+            get_db_session,
+            str(src),
+            str(dst),
+            LOGGER,
+            retry_failed_moves=retry_failed_moves,
+        )
+
+    assert not src.exists()
+    assert not _row_paths(get_db_session)
+    assert os.listdir(dst.parent) == []
+
+
+@pytest.mark.parametrize("retry_failed_moves", RETRY_FAILED_MOVES)
+def test_move_file_source_missing_drops_row(
+    retry_failed_moves: bool, tmp_path: Path, get_db_session: sessionmaker[Session]
+) -> None:
+    """Test that the row of a source that is gone is deleted."""
+    src, dst = _move_paths(tmp_path, get_db_session)
+    src.unlink()
+
+    with pytest.raises(FileNotFoundError):
+        move_file(
+            get_db_session,
+            str(src),
+            str(dst),
+            LOGGER,
+            retry_failed_moves=retry_failed_moves,
+        )
+
+    assert not _row_paths(get_db_session)
+    assert os.listdir(dst.parent) == []
+
+
+@pytest.mark.parametrize("retry_failed_moves", RETRY_FAILED_MOVES)
+def test_move_file_failing_to_remove_source_undoes_copy(
+    retry_failed_moves: bool, tmp_path: Path, get_db_session: sessionmaker[Session]
+) -> None:
+    """Test that a source that can't be removed is the only copy left for the retry."""
+    src, dst = _move_paths(tmp_path, get_db_session)
+
+    with (
+        # Removing the source fails, undoing the copy after it is let through
+        patch.object(
+            os,
+            "remove",
+            wraps=os.remove,
+            side_effect=[OSError(errno.EIO, "I/O"), DEFAULT],
+        ),
+        pytest.raises(OSError),  # noqa: PT011
+    ):
+        move_file(
+            get_db_session,
+            str(src),
+            str(dst),
+            LOGGER,
+            retry_failed_moves=retry_failed_moves,
+        )
+
+    assert src.read_bytes() == FILE_CONTENT
+    assert _row_paths(get_db_session) == [str(src)]
+    assert os.listdir(dst.parent) == []

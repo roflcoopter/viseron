@@ -18,6 +18,7 @@ from watchdog.events import (
     FileCreatedEvent,
     FileDeletedEvent,
     FileModifiedEvent,
+    FileMovedEvent,
     FileSystemEvent,
     FileSystemEventHandler,
 )
@@ -30,6 +31,7 @@ from viseron.components.storage.const import (
     EVENT_FILE_CREATED,
     EVENT_FILE_DELETED,
     LATEST_SNAPSHOT_FILENAME,
+    TEMP_FILE_PREFIX,
     TIER_CATEGORY_RECORDER,
     TIER_SUBCATEGORY_EVENT_CLIPS,
     TIER_SUBCATEGORY_FACE_RECOGNITION,
@@ -354,7 +356,13 @@ class TierHandler(FileSystemEventHandler):
         """Handle file system events."""
         src_path = _src_path(event)
 
-        if os.path.basename(src_path) in self._storage.ignored_files:
+        filename = os.path.basename(src_path)
+        if filename in self._storage.ignored_files:
+            return
+        if filename.startswith(TEMP_FILE_PREFIX):
+            # Renaming the temporary file is what creates the destination of a move
+            if isinstance(event, FileMovedEvent):
+                self._event_queue.put(FileCreatedEvent(event.dest_path))
             return
         self._event_queue.put(event)
 
@@ -364,7 +372,11 @@ class TierHandler(FileSystemEventHandler):
 
         self._logger.debug("File created: %s", src_path)
         file_meta = self._storage.temporary_files_meta.pop(src_path, None)
-        size = os.path.getsize(src_path)
+        try:
+            size = os.path.getsize(src_path)
+        except FileNotFoundError:
+            self._logger.debug("File not found: %s", src_path)
+            return
         with self._storage.get_session() as session:
             _lock_path(session, src_path)
             stmt = (
@@ -999,6 +1011,9 @@ class ThumbnailTierHandler(TierHandler):
                 )
                 return
 
+            if next_tier and _outside_tier(recording.thumbnail_path, self._tier):
+                return
+
             handle_file(
                 self._vis,
                 self._storage.get_session,
@@ -1071,6 +1086,9 @@ class EventClipTierHandler(TierHandler):
             if recording is None:
                 return
 
+            if next_tier and _outside_tier(recording.clip_path, self._tier):
+                return
+
             handle_file(
                 self._vis,
                 self._storage.get_session,
@@ -1086,6 +1104,16 @@ class EventClipTierHandler(TierHandler):
                 self._logger,
             )
             session.commit()
+
+
+def _outside_tier(path: str, tier: Tier) -> bool:
+    """Return if the file of a recording is not in tier.
+
+    A recording is reported by every tier check that finds one of its segments, so
+    its thumbnail and event clip can already have been moved. Moving them from the
+    wrong tier would be taken for a row that is stuck, and the row deleted.
+    """
+    return not path.startswith(tier.path)
 
 
 def find_next_tier_segments(
@@ -1164,6 +1192,7 @@ def handle_file(
                 new_path,
                 next_tier.path,
                 logger,
+                retry_failed_moves=curr_tier.retry_failed_moves,
             )
 
     # Delete the file from the database if:
@@ -1217,6 +1246,8 @@ def move_file(
     dst: str,
     dst_tier_path: str,
     logger: logging.Logger,
+    *,
+    retry_failed_moves: bool = False,
 ) -> None:
     """Move file from src to dst.
 
@@ -1273,6 +1304,7 @@ def move_file(
             cmd="move_file",
             src=src,
             dst=dst,
+            retry_failed_moves=retry_failed_moves,
         ),
         callback=_move_file_callback,
     )

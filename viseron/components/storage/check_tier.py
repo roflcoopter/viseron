@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+import contextlib
 import datetime
+import errno
 import logging
 import os
 import shutil
 import threading
+import uuid
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import scoped_session, sessionmaker
 
-from viseron.components.storage.const import ENGINE
+from viseron.components.storage.const import ENGINE, TEMP_FILE_PREFIX
 from viseron.components.storage.models import Files, Recordings
 from viseron.const import CAMERA_SEGMENT_DURATION
 from viseron.domains.camera.schedule import schedule_state_changes
@@ -36,6 +39,8 @@ LOGGER = logging.getLogger(__name__)
 # Upper bound on the schedule windows the fast-path gate resolves before giving
 # up and letting the full check decide.
 MAX_SCHEDULE_CHANGES = 100
+
+DESTINATION_FULL_ERRNOS = (errno.ENOSPC, errno.EDQUOT)
 
 FILES_DTYPE = np.dtype(
     [
@@ -317,6 +322,7 @@ class Worker:
             item.src,
             item.dst,
             LOGGER,
+            retry_failed_moves=item.retry_failed_moves,
         )
 
     def delete_file(self, item: DataItemDeleteFile) -> None:
@@ -875,6 +881,14 @@ def get_recordings_to_move(
     return stripped_files_to_move
 
 
+def _delete_row(get_session: Callable[..., Session], path: str) -> None:
+    """Delete the database row of a file."""
+    with get_session() as session:
+        stmt = delete(Files).where(Files.path == path)
+        session.execute(stmt)
+        session.commit()
+
+
 def delete_file(
     get_session: Callable[..., Session],
     path: str,
@@ -882,10 +896,7 @@ def delete_file(
 ) -> None:
     """Delete file."""
     logger.debug("Deleting file %s", path)
-    with get_session() as session:
-        stmt = delete(Files).where(Files.path == path)
-        session.execute(stmt)
-        session.commit()
+    _delete_row(get_session, path)
 
     try:
         os.remove(path)
@@ -894,38 +905,90 @@ def delete_file(
         raise error
 
 
+def _file_is_missing(path: str) -> bool:
+    """Return if a file is confirmed to be gone, not just unreadable."""
+    try:
+        os.stat(path)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _raise_on_size_mismatch(src: str, dst: str) -> None:
+    """Raise if a copy is not complete, soft mounts can truncate without an error."""
+    src_size, dst_size = os.path.getsize(src), os.path.getsize(dst)
+    if src_size != dst_size:
+        raise OSError(f"Copied {dst_size} of {src_size} bytes from {src} to {dst}")
+
+
+def _copy_file_atomic(src: str, dst: str) -> None:
+    """Copy src to dst so that dst can only be seen complete.
+
+    A rename is only atomic within a filesystem, so the temporary file has to be next
+    to dst. Should it be left behind by a crash, OrphanedFilesCleanup removes it.
+    """
+    directory, filename = os.path.split(dst)
+    os.makedirs(directory, exist_ok=True)
+    tmp_dst = os.path.join(
+        directory, f"{TEMP_FILE_PREFIX}{filename}.{uuid.uuid4().hex}"
+    )
+    try:
+        shutil.copyfile(src, tmp_dst)
+        _raise_on_size_mismatch(src, tmp_dst)
+        os.replace(tmp_dst, dst)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp_dst)
+        raise
+
+
 def move_file(
     get_session: Callable[..., Session],
     src: str,
     dst: str,
     logger: logging.Logger,
+    *,
+    retry_failed_moves: bool,
 ) -> None:
     """Move file from src to dst.
 
     To avoid race conditions where a file is referenced at the same time as it is being
     moved, causing a 404 in the browser, we copy the file to the new location and then
     delete the old one.
+
+    With retry_failed_moves, the file and its row stay in src after a failed copy, to
+    be retried by a later tier check. Otherwise they are deleted, so that the tier of
+    src does not fill up.
     """
     logger.debug("Moving file from %s to %s", src, dst)
     try:
-        os.makedirs(os.path.dirname(dst), exist_ok=True)
-        shutil.copy(src, dst)
+        _copy_file_atomic(src, dst)
+    except OSError as error:
+        logger.debug(f"Failed to copy file {src} to {dst}: {error}")
+        # A full destination is not an outage to wait for, and a missing source can
+        # never be moved
+        keep_source = (
+            retry_failed_moves
+            and error.errno not in DESTINATION_FULL_ERRNOS
+            and not _file_is_missing(src)
+        )
+        if not keep_source:
+            _delete_row(get_session, src)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(src)
+        raise
+
+    try:
         os.remove(src)
     except FileNotFoundError as error:
-        logger.debug(f"Failed to move file {src} to {dst}: {error}")
-        with get_session() as session:
-            stmt = delete(Files).where(Files.path == src)
-            session.execute(stmt)
-            session.commit()
-        raise error
+        logger.debug(f"Failed to delete file {src}: {error}")
+        _delete_row(get_session, src)
+        raise
     except OSError as error:
-        logger.debug(f"Failed to move file {src} to {dst}: {error}")
-        with get_session() as session:
-            stmt = delete(Files).where(Files.path == src)
-            session.execute(stmt)
-            session.commit()
-        try:
-            os.remove(src)
-        except FileNotFoundError as _error:
-            logger.debug(f"Failed to delete file {src}: {_error}")
-        raise error
+        logger.debug(f"Failed to delete file {src}: {error}")
+        # The row still points to src, so the retry should not find a second copy
+        with contextlib.suppress(OSError):
+            os.remove(dst)
+        raise
