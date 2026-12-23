@@ -429,6 +429,42 @@ class TestStream:
             )
 
     @pytest.mark.parametrize(
+        ("avg_frame_rate", "expected_fps"),
+        [
+            pytest.param("25/1", 25, id="valid_rate"),
+            pytest.param("0/0", 0, id="zero_rate"),
+            pytest.param("N/A", 0, id="not_a_number"),
+            pytest.param("30", 0, id="missing_denominator"),
+        ],
+    )
+    def test_stream_information_unknown_frame_rate(
+        self, avg_frame_rate: str, expected_fps: int
+    ) -> None:
+        """An unparsable avg_frame_rate leaves fps at 0 instead of crashing.
+
+        ffprobe reports "N/A" (or a bare numerator) when the frame rate is
+        unknown; the resolution and codec must still be extracted, like the
+        "0/0" case already does.
+        """
+        fprobe = FFprobe(CONFIG, "test_camera_identifier", 1)
+        streams = {
+            "streams": [
+                {
+                    "codec_type": "video",
+                    "avg_frame_rate": avg_frame_rate,
+                    "width": 1920,
+                    "height": 1080,
+                    "codec_name": "h264",
+                },
+                {"codec_type": "audio", "codec_name": "aac"},
+            ]
+        }
+        with patch.object(FFprobe, "run_ffprobe", return_value=streams):
+            result = fprobe.stream_information("test_stream_url", {})
+
+        assert result == (1920, 1080, expected_fps, "h264", "aac")
+
+    @pytest.mark.parametrize(
         "stream_format, stream_codec, recorder_codec, expected_args",
         [
             ("mjpeg", None, "h264", ["-tune", "zerolatency"]),
