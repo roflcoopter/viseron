@@ -4,6 +4,7 @@
 import React from "react";
 
 import Link from "@docusaurus/Link";
+import { useHistory } from "@docusaurus/router";
 import CodeBlock from "@theme/CodeBlock";
 import Tippy from "@tippyjs/react";
 import clsx from "clsx";
@@ -13,6 +14,8 @@ import "tippy.js/dist/tippy.css";
 import Button from "@site/src/components/Button";
 
 import styles from "./styles.module.css";
+
+const FilterQueryKey = "filter";
 
 // Return list of valid values recursively
 function getValidValues(options) {
@@ -260,13 +263,52 @@ function buildHeader(item: any) {
   );
 }
 
-// Return div that represents a single config item
-function buildItem(
+type ComponentConfigurationType = {
+  [key: string]: any;
+};
+
+function getChildren(item: ComponentConfigurationType) {
+  if (item.type === "list" && item.values && Array.isArray(item.values[0])) {
+    return item.values[0];
+  }
+  if (item.type === "map") {
+    return item.value;
+  }
+  return null;
+}
+
+function getChildKey(item: ComponentConfigurationType) {
+  return item.name ? getName(item) : "";
+}
+
+function nameMatches(item: ComponentConfigurationType, query: string) {
+  return item.name ? getName(item).toLowerCase().includes(query) : false;
+}
+
+// True if the item, or any of its descendants, has a name matching the query
+function subtreeMatches(
   item: ComponentConfigurationType,
-  children: any,
-  index: number,
-  root: boolean,
-) {
+  query: string,
+): boolean {
+  if (nameMatches(item, query)) {
+    return true;
+  }
+  const children = getChildren(item);
+  return children
+    ? children.some((child) => subtreeMatches(child, query))
+    : false;
+}
+
+// Return div that represents a single config item
+function ConfigItem({
+  item,
+  query,
+  ancestorMatched,
+}: {
+  item: ComponentConfigurationType;
+  query: string;
+  ancestorMatched: boolean;
+}) {
   const [isCollapsed, setIsCollapsed] = React.useState(
     !!(item.type === "map" && item.optional),
   );
@@ -284,115 +326,141 @@ function buildItem(
     };
   }, []);
 
+  const filtering = query !== "";
+  if (filtering && !ancestorMatched && !subtreeMatches(item, query)) {
+    return null;
+  }
+
+  const children = getChildren(item);
+  const selfMatches = filtering && nameMatches(item, query);
+  // Open items that contain matches so the matches are visible
+  const forceOpen =
+    filtering &&
+    !ancestorMatched &&
+    !!children &&
+    children.some((child) => subtreeMatches(child, query));
+  const collapsed = isCollapsed && !forceOpen;
+
   return (
-    <div
-      className={styles.configVariablesItem}
-      key={`${index}${item.type}${item.name}`}
-    >
+    <div className={styles.configVariablesItem}>
       <div style={{ display: "flex", alignItems: "center" }}>
         {buildHeader(item)}
         {children ? (
           <button
             type="button"
             className={`collapse-button clean-btn menu__caret ${
-              isCollapsed ? "collapsed menu__list-item--collapsed" : ""
+              collapsed ? "collapsed menu__list-item--collapsed" : ""
             }`}
             onClick={() => setIsCollapsed(!isCollapsed)}
           ></button>
         ) : null}
-        {root ? (
-          <div>
-            <Button
-              size="sm"
-              label="Collapse all"
-              variant="secondary"
-              onClick={() => {
-                // Dispatch event to collapse/uncollapse all config items
-                const event = new CustomEvent("collapse-all", {
-                  bubbles: true,
-                  detail: { collapse: true },
-                });
-                document.dispatchEvent(event);
-              }}
-              style={{
-                margin: "5px",
-              }}
-            />
-            <Button
-              size="sm"
-              label="Open all"
-              variant="secondary"
-              onClick={() => {
-                // Dispatch event to collapse/uncollapse all config items
-                const event = new CustomEvent("collapse-all", {
-                  bubbles: true,
-                  detail: { collapse: false },
-                });
-                document.dispatchEvent(event);
-              }}
-            />
-          </div>
-        ) : null}
       </div>
       {buildDescription(item)}
       <div
-        className={`collapse-content ${isCollapsed ? "collapsed" : "expanded"}`}
-        aria-expanded={isCollapsed}
+        className={`collapse-content ${collapsed ? "collapsed" : "expanded"}`}
+        aria-expanded={collapsed}
       >
         {buildMinMax(item)}
         {buildValidValues(item)}
 
         {children ? (
-          <div className={styles.configVariablesChildren}>{children}</div>
+          <div className={styles.configVariablesChildren}>
+            {children.map((child, index) => (
+              <ConfigItem
+                key={`${index}${child.type}${getChildKey(child)}`}
+                item={child}
+                query={query}
+                ancestorMatched={ancestorMatched || selfMatches}
+              />
+            ))}
+          </div>
         ) : null}
       </div>
     </div>
   );
 }
 
-function configOption(
-  _config: ComponentConfigurationType,
-  index: number,
-  root: boolean,
-) {
-  if (_config.type === "list") {
-    if (_config.values && Array.isArray(_config.values[0])) {
-      return buildItem(
-        _config,
-        _config.values[0].map((children) =>
-          configOption(children, index, false),
-        ),
-        index,
-        root,
-      );
-    }
-  }
-
-  if (_config.type === "map") {
-    return buildItem(
-      _config,
-      _config.value.map((children) => configOption(children, index, false)),
-      index,
-      root,
-    );
-  }
-  return buildItem(_config, null, index, root);
+function dispatchCollapseAll(collapse: boolean) {
+  // Dispatch event to collapse/uncollapse all config items
+  const event = new CustomEvent("collapse-all", {
+    bubbles: true,
+    detail: { collapse },
+  });
+  document.dispatchEvent(event);
 }
 
-type ComponentConfigurationType = {
-  [key: string]: any;
-};
+// Keep the filter in the URL so that a filtered list can be shared as a link.
+function useFilterQuery(): [string, (value: string) => void] {
+  const history = useHistory();
+  const filter = React.useSyncExternalStore(
+    history.listen,
+    () =>
+      new URLSearchParams(history.location.search).get(FilterQueryKey) ?? "",
+    // The query string is not known when the static HTML is generated
+    () => "",
+  );
+
+  const setFilter = (value: string) => {
+    const { location } = history;
+    const searchParams = new URLSearchParams(location.search);
+    if (value) {
+      searchParams.set(FilterQueryKey, value);
+    } else {
+      searchParams.delete(FilterQueryKey);
+    }
+    history.replace({ ...location, search: searchParams.toString() });
+  };
+
+  return [filter, setFilter];
+}
 
 function ComponentConfiguration({
   config,
 }: {
   config: ComponentConfigurationType;
 }) {
+  const [filter, setFilter] = useFilterQuery();
+  const query = filter.trim().toLowerCase();
+  const hasResults =
+    query === "" || config.some((item) => subtreeMatches(item, query));
+
   return (
     <span>
+      <div className={styles.configToolbar}>
+        <input
+          type="search"
+          className={styles.configFilter}
+          placeholder="Filter options"
+          aria-label="Filter configuration options"
+          value={filter}
+          onChange={(event) => setFilter(event.target.value)}
+        />
+        <Button
+          size="sm"
+          label="Collapse all"
+          variant="secondary"
+          onClick={() => dispatchCollapseAll(true)}
+        />
+        <Button
+          size="sm"
+          label="Open all"
+          variant="secondary"
+          onClick={() => dispatchCollapseAll(false)}
+        />
+      </div>
       <div className={clsx(styles.configVariables)}>
-        {config.map((_config, index) =>
-          configOption(_config, index, index === 0),
+        {config.map((item, index) => (
+          <ConfigItem
+            key={`${index}${item.type}${getChildKey(item)}`}
+            item={item}
+            query={query}
+            ancestorMatched={false}
+          />
+        ))}
+        {!hasResults && (
+          <div className={styles.configNoResults}>
+            No options match &quot;{filter.trim()}&quot;.
+          </div>
         )}
       </div>
     </span>
