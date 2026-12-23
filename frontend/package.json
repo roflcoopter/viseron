@@ -42,7 +42,7 @@
     "axios": "^1.22.0",
     "buffer": "^6.0.3",
     "dayjs": "^1.11.23",
-    "dompurify": "^3.5.1",
+    "dompurify": "^3.5.2",
     "hls.js": "^1.7.4",
     "http-proxy-middleware": "^4.2.2",
     "js-cookie": "^3.0.8",
