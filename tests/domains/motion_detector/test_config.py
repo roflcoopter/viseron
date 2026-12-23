@@ -42,6 +42,19 @@ def test_camera_schema_accepts_positive_fps() -> None:
     assert CAMERA_SCHEMA_SCANNER({})["fps"] == 1
 
 
+@pytest.mark.parametrize("value", [0, -1, -5])
+def test_camera_schema_rejects_invalid_consecutive_frames(value: int) -> None:
+    """Test that consecutive_frames must be at least 1."""
+    with pytest.raises(vol.Invalid):
+        CAMERA_SCHEMA_SCANNER({"consecutive_frames": value})
+
+
+def test_camera_schema_accepts_consecutive_frames() -> None:
+    """Test that valid consecutive_frames values are accepted."""
+    assert CAMERA_SCHEMA_SCANNER({})["consecutive_frames"] == 1
+    assert CAMERA_SCHEMA_SCANNER({"consecutive_frames": 5})["consecutive_frames"] == 5
+
+
 @pytest.mark.parametrize(
     "config",
     [
@@ -138,6 +151,7 @@ def test_base_camera_rejects_invalid(config: dict[str, Any]) -> None:
             {
                 "fps": 2,
                 "area": 0.25,
+                "consecutive_frames": 3,
                 "width": 640,
                 "height": 480,
                 "mask": [{"coordinates": TRIANGLE}],
@@ -164,6 +178,7 @@ def test_scanner_camera_defaults() -> None:
         "max_recorder_keepalive": 30,
         "fps": 1,
         "area": 0.08,
+        "consecutive_frames": 1,
         "width": 300,
         "height": 300,
         "mask": [],
@@ -179,6 +194,8 @@ def test_scanner_camera_defaults() -> None:
         pytest.param({"fps": -1}, id="fps_negative"),
         pytest.param({"area": -0.01}, id="area_below_min"),
         pytest.param({"area": 1.01}, id="area_above_max"),
+        pytest.param({"consecutive_frames": 0}, id="consecutive_frames_zero"),
+        pytest.param({"consecutive_frames": -1}, id="consecutive_frames_negative"),
         pytest.param({"mask": [{"coordinates": TRIANGLE[:2]}]}, id="mask_too_few_pts"),
     ],
 )
@@ -250,6 +267,7 @@ def test_models_convert_for_docs() -> None:
     assert scanner_docs["fps"]["valueMin"] == 0
     assert scanner_docs["area"]["valueMin"] == 0.0
     assert scanner_docs["area"]["valueMax"] == 1.0
+    assert scanner_docs["consecutive_frames"]["valueMin"] == 1
 
     external_docs = _docs_by_name(MotionDetectorExternalCameraConfig)
     assert external_docs["trigger_recorder"]["deprecated"] is True

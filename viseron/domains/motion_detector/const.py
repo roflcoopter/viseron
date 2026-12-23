@@ -19,6 +19,7 @@ CONFIG_CAMERAS = "cameras"
 
 CONFIG_FPS = "fps"
 CONFIG_AREA = "area"
+CONFIG_CONSECUTIVE_FRAMES = "consecutive_frames"
 CONFIG_WIDTH = "width"
 CONFIG_HEIGHT = "height"
 CONFIG_MASK = "mask"
@@ -31,6 +32,7 @@ CONFIG_MAX_MOTION_DURATION = "max_motion_duration"
 
 DEFAULT_FPS = 1
 DEFAULT_AREA = 0.08
+DEFAULT_CONSECUTIVE_FRAMES = 1
 DEFAULT_WIDTH = 300
 DEFAULT_HEIGHT = 300
 DEFAULT_MASK: list[dict[str, int]] = []
@@ -48,6 +50,12 @@ DESC_FPS = (
     "Higher values will result in more scanning, which uses more resources."
 )
 DESC_AREA = "How big the detected area must be in order to trigger motion."
+DESC_CONSECUTIVE_FRAMES = (
+    "Number of consecutive scanned frames with motion required to trigger motion "
+    "detection. Frames are counted at the motion detector <code>fps</code>, "
+    "not the camera fps. Useful to filter out short flashes such as lightning "
+    "or IR switching."
+)
 DESC_WIDTH = (
     "Frames will be resized to this width before applying the motion detection "
     "algorithm to save computing power."

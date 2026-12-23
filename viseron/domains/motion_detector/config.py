@@ -18,6 +18,7 @@ from viseron.helpers.config_types import (
 from .const import (
     CONFIG_TRIGGER_RECORDER,
     DEFAULT_AREA,
+    DEFAULT_CONSECUTIVE_FRAMES,
     DEFAULT_FPS,
     DEFAULT_HEIGHT,
     DEFAULT_MAX_MOTION_DURATION,
@@ -28,6 +29,7 @@ from .const import (
     DEPRECATED_TRIGGER_RECORDER,
     DESC_AREA,
     DESC_CAMERAS,
+    DESC_CONSECUTIVE_FRAMES,
     DESC_COORDINATES,
     DESC_FPS,
     DESC_HEIGHT,
@@ -83,6 +85,9 @@ class MotionDetectorScannerCameraConfig(MotionDetectorCameraConfig):
 
     fps: float = Field(default=DEFAULT_FPS, gt=0, description=DESC_FPS)
     area: FloatZeroToOne = Field(default=DEFAULT_AREA, description=DESC_AREA)
+    consecutive_frames: int = Field(
+        default=DEFAULT_CONSECUTIVE_FRAMES, ge=1, description=DESC_CONSECUTIVE_FRAMES
+    )
     width: int = Field(default=DEFAULT_WIDTH, description=DESC_WIDTH)
     height: int = Field(default=DEFAULT_HEIGHT, description=DESC_HEIGHT)
     mask: list[MotionDetectorMaskConfig] = Field(

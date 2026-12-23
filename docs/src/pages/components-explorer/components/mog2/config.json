@@ -63,6 +63,14 @@
                   },
                   {
                     "type": "integer",
+                    "valueMin": 1,
+                    "name": "consecutive_frames",
+                    "description": "Number of consecutive scanned frames with motion required to trigger motion detection. Frames are counted at the motion detector <code>fps</code>, not the camera fps. Useful to filter out short flashes such as lightning or IR switching.",
+                    "optional": true,
+                    "default": 1
+                  },
+                  {
+                    "type": "integer",
                     "name": "width",
                     "description": "Frames will be resized to this width before applying the motion detection algorithm to save computing power.",
                     "optional": true,

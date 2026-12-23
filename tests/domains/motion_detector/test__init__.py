@@ -18,6 +18,7 @@ from viseron.domains.motion_detector.config import (
 from viseron.domains.motion_detector.const import (
     CONFIG_AREA,
     CONFIG_CAMERAS,
+    CONFIG_CONSECUTIVE_FRAMES,
     CONFIG_FPS,
     CONFIG_HEIGHT,
     CONFIG_MASK,
@@ -72,6 +73,7 @@ def _dict_scanner_config(**overrides: Any) -> dict[str, Any]:
         CONFIG_MAX_RECORDER_KEEPALIVE: 30,
         CONFIG_FPS: 1,
         CONFIG_AREA: 0.08,
+        CONFIG_CONSECUTIVE_FRAMES: 1,
         CONFIG_WIDTH: 300,
         CONFIG_HEIGHT: 300,
         CONFIG_MASK: [],
