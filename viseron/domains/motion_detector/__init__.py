@@ -25,7 +25,6 @@ from viseron.domains.camera.const import (
 )
 from viseron.domains.camera.events import EventCameraEventData
 from viseron.domains.motion_detector.binary_sensor import MotionDetectionBinarySensor
-
 from viseron.domains.motion_detector.const import (
     CONFIG_AREA,
     CONFIG_CAMERAS,
@@ -440,14 +439,11 @@ class AbstractMotionDetectorScanner(AbstractMotionDetector):
         else:
             self._consecutive_motion_frames = 0
 
-        consecutive_motion_detected = (
-            self._consecutive_motion_frames >= self._consecutive_frames
-        )
-
+        # Contours are always passed so draw_motion shows sub-threshold motion
         self._motion_detected_setter(
-            consecutive_motion_detected,
-            shared_frame if consecutive_motion_detected else None,
-            contours if consecutive_motion_detected else None,
+            self._consecutive_motion_frames >= self._consecutive_frames,
+            shared_frame,
+            contours,
         )
 
     def _get_decoded_frame_rgb(self, shared_frame) -> np.ndarray:

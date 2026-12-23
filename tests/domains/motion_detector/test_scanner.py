@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import numpy as np
 import pytest
@@ -15,8 +15,9 @@ from viseron.domains.motion_detector.const import (
 )
 from viseron.domains.motion_detector.contours import Contours
 
-
 CAMERA_IDENTIFIER = "test_camera"
+MOTION = 0.1
+NO_MOTION = 0.01
 
 
 class ConcreteScanner(AbstractMotionDetectorScanner):
@@ -31,8 +32,7 @@ class ConcreteScanner(AbstractMotionDetectorScanner):
         return Contours([], (100, 100))
 
 
-@pytest.fixture
-def scanner() -> ConcreteScanner:
+def create_scanner(consecutive_frames: int) -> ConcreteScanner:
     """Create a scanner without starting its background thread."""
     detector = ConcreteScanner.__new__(ConcreteScanner)
 
@@ -45,72 +45,62 @@ def scanner() -> ConcreteScanner:
         }
     }
     detector._camera = SimpleNamespace(identifier=CAMERA_IDENTIFIER)
-    detector._consecutive_frames = 3
+    detector._consecutive_frames = consecutive_frames
     detector._consecutive_motion_frames = 0
     detector._motion_detected_setter = Mock()
 
     return detector
 
 
-def test_motion_requires_consecutive_frames(scanner: ConcreteScanner) -> None:
+@pytest.mark.parametrize(
+    "consecutive_frames, areas, expected_states",
+    [
+        pytest.param(1, [MOTION], [True], id="single_frame_triggers_immediately"),
+        pytest.param(
+            3,
+            [MOTION, MOTION, MOTION],
+            [False, False, True],
+            id="triggers_after_consecutive_frames",
+        ),
+        pytest.param(
+            3,
+            [MOTION, MOTION, NO_MOTION, MOTION, MOTION, MOTION],
+            [False, False, False, False, False, True],
+            id="no_motion_resets_counter",
+        ),
+        pytest.param(
+            2,
+            [MOTION, MOTION, MOTION, NO_MOTION],
+            [False, True, True, False],
+            id="sustained_motion_stays_on_until_no_motion",
+        ),
+    ],
+)
+def test_filter_motion(
+    consecutive_frames: int, areas: list[float], expected_states: list[bool]
+) -> None:
     """Motion should trigger only after the required consecutive frames."""
+    scanner = create_scanner(consecutive_frames)
     shared_frame = object()
-    contours = SimpleNamespace(max_area=0.1)
+    contours = [SimpleNamespace(max_area=area) for area in areas]
 
-    scanner._filter_motion(shared_frame, contours)
-    assert scanner._consecutive_motion_frames == 1
-    scanner._motion_detected_setter.assert_called_with(False, None, None)
+    for contour in contours:
+        scanner._filter_motion(shared_frame, contour)
 
-    scanner._filter_motion(shared_frame, contours)
-    assert scanner._consecutive_motion_frames == 2
-    scanner._motion_detected_setter.assert_called_with(False, None, None)
-
-    scanner._filter_motion(shared_frame, contours)
-    assert scanner._consecutive_motion_frames == 3
-    scanner._motion_detected_setter.assert_called_with(True, shared_frame, contours)
+    # Frame and contours are passed on every call, including frames below the
+    # threshold, since draw_motion renders sub-threshold contours
+    assert scanner._motion_detected_setter.call_args_list == [
+        call(state, shared_frame, contour)
+        for state, contour in zip(expected_states, contours)
+    ]
 
 
-def test_no_motion_resets_consecutive_frame_counter(
-    scanner: ConcreteScanner,
-) -> None:
-    """A frame without motion should reset the consecutive frame counter."""
-    shared_frame = object()
-    motion_contours = SimpleNamespace(max_area=0.1)
-    no_motion_contours = SimpleNamespace(max_area=0.01)
-
-    scanner._filter_motion(shared_frame, motion_contours)
-    scanner._filter_motion(shared_frame, motion_contours)
-
-    assert scanner._consecutive_motion_frames == 2
-
-    scanner._filter_motion(shared_frame, no_motion_contours)
-
-    assert scanner._consecutive_motion_frames == 0
-    scanner._motion_detected_setter.assert_called_with(False, None, None)
-
-    scanner._filter_motion(shared_frame, motion_contours)
-    scanner._filter_motion(shared_frame, motion_contours)
-
-    assert scanner._consecutive_motion_frames == 2
-    scanner._motion_detected_setter.assert_called_with(False, None, None)
-
-    scanner._filter_motion(shared_frame, motion_contours)
-
-    assert scanner._consecutive_motion_frames == 3
-    scanner._motion_detected_setter.assert_called_with(
-        True, shared_frame, motion_contours
-    )
-
-
-def test_stopping_scan_resets_consecutive_frame_counter(
-    scanner: ConcreteScanner,
-) -> None:
+def test_stopping_scan_resets_consecutive_frame_counter() -> None:
     """Stopping frame scans should reset the counter and clear motion."""
+    scanner = create_scanner(3)
     scanner._consecutive_motion_frames = 2
 
-    event_data = SimpleNamespace(data=SimpleNamespace(scan=False))
-
-    scanner.handle_stop_scan(event_data)
+    scanner.handle_stop_scan(SimpleNamespace(data=SimpleNamespace(scan=False)))
 
     assert scanner._consecutive_motion_frames == 0
     scanner._motion_detected_setter.assert_called_once_with(False, None, None)

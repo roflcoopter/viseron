@@ -28,5 +28,5 @@ def test_camera_schema_rejects_invalid_consecutive_frames(value):
 
 def test_camera_schema_accepts_consecutive_frames():
     """Test that valid consecutive_frames values are accepted."""
-    assert CAMERA_SCHEMA_SCANNER({})["consecutive_frames"] == 3
+    assert CAMERA_SCHEMA_SCANNER({})["consecutive_frames"] == 1
     assert CAMERA_SCHEMA_SCANNER({"consecutive_frames": 5})["consecutive_frames"] == 5
