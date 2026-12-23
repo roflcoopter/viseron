@@ -86,6 +86,7 @@ from viseron.watchdog.thread_watchdog import RestartableThread
 
 if TYPE_CHECKING:
     from collections.abc import Callable
+    from datetime import datetime
 
     import numpy as np
     from sqlalchemy.orm import Session
@@ -101,6 +102,10 @@ if TYPE_CHECKING:
     )
     from viseron.components.webserver import Webserver
     from viseron.domains.camera import AbstractCamera
+
+
+# How long to wait for the subprocess to find out which files to move
+CHECK_TIER_TIMEOUT = timedelta(minutes=10)
 
 
 def _src_path(event: FileSystemEvent) -> str:
@@ -154,6 +159,8 @@ class TierHandler(FileSystemEventHandler):
         )
         self._check_tier_lock = threading.Lock()
         self._tier_check_in_progress = False
+        # When the check was sent that is still waiting for a reply
+        self._tier_check_sent_at: datetime | None = None
 
         self._pending_updates: dict[str, Timer] = {}
         self._event_queue: Queue[FileSystemEvent | None] = Queue()
@@ -233,11 +240,17 @@ class TierHandler(FileSystemEventHandler):
     def check_tier(self) -> None:
         """Check if file should be moved to next tier."""
         with self._check_tier_lock:
-            if self._tier_check_in_progress:
+            now = utcnow()
+            # There is no reply if the subprocess is killed. Without a timeout, the
+            # tier would never be checked again and fill up the disk.
+            is_lost = (
+                self._tier_check_sent_at is not None
+                and now - self._tier_check_sent_at >= CHECK_TIER_TIMEOUT
+            )
+            if self._tier_check_in_progress and not is_lost:
                 return
             # Throttling is also done in the worker process, but we do the same here
             # in order to not spam the workers with unneeded requests.
-            now = utcnow()
             time_since_last_call = now - self._time_of_last_call
             if time_since_last_call < self._throttle_period:
                 return
@@ -249,6 +262,7 @@ class TierHandler(FileSystemEventHandler):
             # callbacks would leak. Marking in-flight here collapses the flood at
             # the source. Cleared in on_check_tier_result.
             self._tier_check_in_progress = True
+            self._tier_check_sent_at = now
 
         try:
             self._storage.tier_check_worker_send_command(
@@ -301,6 +315,9 @@ class TierHandler(FileSystemEventHandler):
 
     def on_check_tier_result(self, item: DataItem) -> None:
         """Handle the result of the check tier command."""
+        with self._check_tier_lock:
+            self._tier_check_sent_at = None
+
         if item.error:
             self._logger.error("Error in tier check process: %s", item.error)
 

@@ -55,6 +55,7 @@ from viseron.components.storage.storage_subprocess import (
     DataItemMoveFile,
 )
 from viseron.components.storage.tier_handler import (
+    CHECK_TIER_TIMEOUT,
     SNAPSHOT_REFERENCE_MODELS,
     EventClipTierHandler,
     RetentionTierHandler,
@@ -79,6 +80,7 @@ from viseron.helpers import utcnow
 
 from tests.common import BaseTestWithRecordings
 from tests.components.ffmpeg.common import camera_config
+from tests.components.storage.common import as_mock, wait_for_check_tier_threads
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -603,6 +605,48 @@ class TestCheckTierCallbackLifecycle:
                     thread.join(timeout=5)
 
         assert tier_handler._tier_check_in_progress is False
+
+    def test_check_is_repeated_if_the_reply_is_lost(self, vis: MockViseron) -> None:
+        """The limits still apply after the storage subprocess has been killed."""
+        tier_handler = self._make_tier_handler(vis)
+        send = as_mock(tier_handler._storage.tier_check_worker_send_command)
+        now = utcnow()
+
+        sent = []
+        for elapsed in (0, 0.9, 1, 1.9, 2):
+            with patch(
+                "viseron.components.storage.tier_handler.utcnow",
+                return_value=now + elapsed * CHECK_TIER_TIMEOUT,
+            ):
+                tier_handler.check_tier()
+            sent.append(send.call_count)
+
+        assert sent == [1, 1, 2, 2, 3]
+
+    def test_check_is_not_repeated_while_files_are_moved(
+        self, vis: MockViseron
+    ) -> None:
+        """It can take hours to handle the result, which does not mean it is lost."""
+        tier_handler = self._make_tier_handler(vis)
+        send = as_mock(tier_handler._storage.tier_check_worker_send_command)
+        tier_handler.check_tier()
+        item = tier_handler._create_dataitem()
+        item.data = np.zeros(1, dtype=[("id", np.int64)])
+        moved = threading.Event()
+
+        with patch.object(
+            tier_handler, "_check_tier", side_effect=lambda *_args: moved.wait(5)
+        ):
+            tier_handler.on_check_tier_result(item)
+            with patch(
+                "viseron.components.storage.tier_handler.utcnow",
+                return_value=utcnow() + datetime.timedelta(days=1),
+            ):
+                tier_handler.check_tier()
+            moved.set()
+            wait_for_check_tier_threads()
+
+        assert send.call_count == 1
 
     def test_slot_released_if_send_raises(self, vis: MockViseron) -> None:
         """The slot is released if the command never leaves the process."""

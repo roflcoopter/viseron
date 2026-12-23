@@ -10,6 +10,7 @@ import sys
 import threading
 import time
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass
 from queue import Empty, Queue
 from typing import TYPE_CHECKING, Literal
@@ -112,8 +113,8 @@ class DedupCheckQueue:
 
     A check_tier job reads the *current* database and filesystem state, so when
     several jobs for the same ``throttle_key`` are queued only the most recent
-    one carries useful information. When the workers are saturated by
-    ``file_queue`` (move_file/delete_file take ~100 ms while a tier check can
+    one carries useful information. When the workers are saturated by file
+    operations (move_file/delete_file take ~100 ms while a tier check can
     take tens of seconds), a plain unbounded ``Queue`` lets pending ``DataItem``
     instances accumulate without limit and the subprocess RSS grows unbounded.
     Deduping on insert bounds the queue to ``N_cameras * N_throttle_keys``
@@ -126,8 +127,8 @@ class DedupCheckQueue:
     hit MAX_PENDING_CALLBACKS. ``data=None`` makes the reply a no-op for
     ``on_check_tier_result``, which returns early on a ``None`` payload.
 
-    ``file_queue`` is intentionally left as a plain ``Queue``: move_file and
-    delete_file are per-file destructive operations and must not be dropped.
+    The queues for move_file and delete_file are intentionally left as a plain
+    ``Queue``: they are per-file destructive operations and must not be dropped.
     """
 
     def __init__(
@@ -329,10 +330,10 @@ def initializer(cpulimit: int | None) -> None:
 
 def worker_task_files(
     worker: Worker,
-    file_queue: Queue[DataItemDeleteFile | DataItemMoveFile],
-    output_queue: Queue[DataItemDeleteFile | DataItemMoveFile],
+    file_queue: Queue[DataItemDeleteFile] | Queue[DataItemMoveFile],
+    output_queue: Queue[DataItem | DataItemDeleteFile | DataItemMoveFile],
 ) -> None:
-    """Worker thread that only processes file operation commands."""
+    """Worker thread that only processes one kind of file operation commands."""
     while True:
         try:
             job = file_queue.get(timeout=1)
@@ -344,10 +345,21 @@ def worker_task_files(
             LOGGER.exception("Error in file worker thread")
 
 
+def _get_file_job(
+    *file_queues: Queue[DataItemDeleteFile] | Queue[DataItemMoveFile],
+) -> DataItemDeleteFile | DataItemMoveFile | None:
+    """Return a job from the first queue that has one."""
+    for file_queue in file_queues:
+        with suppress(Empty):
+            return file_queue.get_nowait()
+    return None
+
+
 def worker_task_mixed(
     worker: Worker,
     check_queue: DedupCheckQueue,
-    file_queue: Queue[DataItemDeleteFile | DataItemMoveFile],
+    delete_queue: Queue[DataItemDeleteFile],
+    move_queue: Queue[DataItemMoveFile],
     output_queue: Queue[DataItem | DataItemDeleteFile | DataItemMoveFile],
     name: str,
 ) -> None:
@@ -358,10 +370,7 @@ def worker_task_mixed(
     job: DataItem | DataItemDeleteFile | DataItemMoveFile
     while True:
         try:
-            try:
-                job = file_queue.get_nowait()
-            except Empty:
-                job = check_queue.get(timeout=1)
+            job = _get_file_job(delete_queue, move_queue) or check_queue.get(timeout=1)
             worker.work_input(job)
             output_queue.put(job)
         except Empty:
@@ -373,12 +382,16 @@ def worker_task_mixed(
 def dispatcher_task(
     process_queue: Queue[DataItem | DataItemDeleteFile | DataItemMoveFile],
     check_queue: DedupCheckQueue,
-    file_queue: Queue[DataItemDeleteFile | DataItemMoveFile],
+    delete_queue: Queue[DataItemDeleteFile],
+    move_queue: Queue[DataItemMoveFile],
 ) -> None:
     """Dispatcher thread routing jobs to dedicated queues.
 
     check_tier commands can be slow. File operations should not be blocked by them,
-    so they get their own queue and worker.
+    so they get their own queues and workers.
+
+    Moves hang if the next tier is a network mount that is down. Deletes should not be
+    blocked by them, since that is what frees up space when files can't be moved.
     """
     while True:
         try:
@@ -389,12 +402,59 @@ def dispatcher_task(
         try:
             if job.cmd == "check_tier":
                 check_queue.put(job)
-            elif job.cmd in ("move_file", "delete_file"):
-                file_queue.put(job)
-            else:
-                LOGGER.debug("Unknown command %s", job.cmd)
+            elif job.cmd == "delete_file":
+                delete_queue.put(job)
+            elif job.cmd == "move_file":
+                move_queue.put(job)
         except Exception:  # pylint: disable=broad-except
             LOGGER.exception("Dispatcher error routing job")
+
+
+def start_workers(
+    worker: Worker,
+    workers: int,
+    process_queue: Queue[DataItem | DataItemDeleteFile | DataItemMoveFile],
+    output_queue: Queue[DataItem | DataItemDeleteFile | DataItemMoveFile],
+) -> None:
+    """Start the threads that handle the jobs."""
+    LOGGER.debug(f"Starting {workers} worker threads")
+
+    check_queue = DedupCheckQueue(output_queue)
+    delete_queue: Queue[DataItemDeleteFile] = Queue()
+    move_queue: Queue[DataItemMoveFile] = Queue()
+
+    dispatcher = RestartableThread(
+        name="storage_subprocess.dispatcher",
+        target=dispatcher_task,
+        args=(process_queue, check_queue, delete_queue, move_queue),
+        daemon=True,
+    )
+    dispatcher.start()
+
+    for i in range(workers):
+        thread = RestartableThread(
+            name=f"storage_subprocess.mixed_worker.{i}",
+            target=worker_task_mixed,
+            args=(
+                worker,
+                check_queue,
+                delete_queue,
+                move_queue,
+                output_queue,
+                f"mixed_worker.{i}",
+            ),
+            daemon=True,
+        )
+        thread.start()
+
+    for name, file_queue in (("delete", delete_queue), ("move", move_queue)):
+        thread = RestartableThread(
+            name=f"storage_subprocess.{name}_worker",
+            target=worker_task_files,
+            args=(worker, file_queue, output_queue),
+            daemon=True,
+        )
+        thread.start()
 
 
 def main() -> None:
@@ -421,41 +481,7 @@ def main() -> None:
     background_scheduler.start()
     ThreadWatchDog(background_scheduler)
 
-    LOGGER.debug(f"Starting {args.workers} worker threads")
-
-    check_queue = DedupCheckQueue(output_queue)
-    file_queue: Queue[DataItemDeleteFile | DataItemMoveFile] = Queue()
-
-    dispatcher = RestartableThread(
-        name="storage_subprocess.dispatcher",
-        target=dispatcher_task,
-        args=(process_queue, check_queue, file_queue),
-        daemon=True,
-    )
-    dispatcher.start()
-
-    for i in range(args.workers):
-        thread = RestartableThread(
-            name=f"storage_subprocess.mixed_worker.{i}",
-            target=worker_task_mixed,
-            args=(
-                worker,
-                check_queue,
-                file_queue,
-                output_queue,
-                f"mixed_worker.{i}",
-            ),
-            daemon=True,
-        )
-        thread.start()
-
-    thread = RestartableThread(
-        name="storage_subprocess.file_worker",
-        target=worker_task_files,
-        args=(worker, file_queue, output_queue),
-        daemon=True,
-    )
-    thread.start()
+    start_workers(worker, args.workers, process_queue, output_queue)
 
     while True:
         time.sleep(1)
