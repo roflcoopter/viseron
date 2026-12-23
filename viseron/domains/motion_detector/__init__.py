@@ -568,6 +568,7 @@ class AbstractMotionDetectorExternal(AbstractMotionDetector):
             CONFIG_MAX_MOTION_DURATION
         ]
         self._safety_timer: threading.Timer | None = None
+        self._safety_timer_generation = 0
         self._timer_lock = threading.Lock()
         self._listeners: list[Callable] = []
         self._listeners.append(
@@ -594,20 +595,34 @@ class AbstractMotionDetectorExternal(AbstractMotionDetector):
             self._motion_detected_setter(detected, shared_frame, contours)
 
             if detected and self._max_motion_duration > 0:
+                generation = self._safety_timer_generation + 1
+                self._safety_timer_generation = generation
                 self._safety_timer = threading.Timer(
                     self._max_motion_duration,
                     self._safety_clear,
+                    args=(generation,),
                 )
                 self._safety_timer.daemon = True
                 self._safety_timer.start()
 
-    def _safety_clear(self) -> None:
-        """Auto-clear motion when the safety timer fires."""
+    def _safety_clear(self, generation: int = -1) -> None:
+        """Auto-clear motion when the safety timer fires.
+
+        Timer.cancel() cannot stop a callback that already started, so a timer
+        that fired right before set_motion_detected registered a new one still
+        runs its callback. Such stale fires are ignored; only the callback of
+        the currently registered generation may clear motion.
+        """
         self._logger.debug(
             "max_motion_duration (%ss) reached, clearing motion",
             self._max_motion_duration,
         )
         with self._timer_lock:
+            if (
+                self._safety_timer is None
+                or generation != self._safety_timer_generation
+            ):
+                return
             self._safety_timer = None
             self._motion_detected_setter(False, None, None)
 
