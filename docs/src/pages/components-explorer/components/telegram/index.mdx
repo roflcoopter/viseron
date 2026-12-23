@@ -35,6 +35,12 @@ telegram:
 
 <ComponentConfiguration meta={ComponentMetadata} config={config} />
 
+:::info
+
+The thumbnail and the text message are sent when a recording starts. The video is sent when the event clip has been created, which requires `create_event_clip: true` under `recorder` for the camera. See [Create MP4 files for all event recordings](/docs/documentation/configuration/recordings#create-mp4-files-for-all-event-recordings).
+
+:::
+
 :::tip
 
 Notifications can be paused for a set time, per camera or for all cameras. See [Pausing notifications](/docs/documentation/configuration/pausing_notifications).
