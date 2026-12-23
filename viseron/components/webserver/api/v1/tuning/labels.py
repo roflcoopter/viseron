@@ -15,10 +15,6 @@ from viseron.components.darknet.const import (
     CONFIG_LABEL_PATH as DARKNET_CONFIG_LABEL_PATH,
     DEFAULT_LABEL_PATH as DARKNET_LABEL_PATH,
 )
-from viseron.components.deepstack.const import (
-    COMPONENT as DEEPSTACK_COMPONENT,
-    CONFIG_CUSTOM_MODEL as DEEPSTACK_CONFIG_CUSTOM_MODEL,
-)
 from viseron.components.edgetpu.const import (
     COMPONENT as EDGETPU_COMPONENT,
     CONFIG_LABEL_PATH as EDGETPU_CONFIG_LABEL_PATH,
@@ -142,11 +138,6 @@ def get_available_labels(
         if domain_config and EDGETPU_CONFIG_LABEL_PATH in domain_config:
             label_path = domain_config[EDGETPU_CONFIG_LABEL_PATH]
         return _load_labels_from_file(label_path)
-
-    if component_name == DEEPSTACK_COMPONENT:
-        if domain_config and domain_config.get(DEEPSTACK_CONFIG_CUSTOM_MODEL):
-            return None  # No available labels for custom models
-        return _load_labels_from_file(DARKNET_LABEL_PATH)  # Default options
 
     if component_name == CODEPROJECTAI_COMPONENT:
         selected_model = CODEPROJECTAI_DEFAULT_CUSTOM_MODEL  # Default model
