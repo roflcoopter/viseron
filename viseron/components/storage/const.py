@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 from enum import Enum
 from typing import Any, Final
@@ -11,6 +12,8 @@ from sqlalchemy import create_engine, make_url
 COMPONENT: Final = "storage"
 
 TEMP_FILE_PREFIX: Final = ".viseron-tmp-"
+
+DISK_FULL_ERRNOS: Final = (errno.ENOSPC, errno.EDQUOT)
 
 
 def _database_url(url: str) -> str:

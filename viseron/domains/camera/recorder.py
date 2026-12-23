@@ -5,18 +5,17 @@ from __future__ import annotations
 import datetime
 import logging
 import os
-import shutil
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from time import sleep
 from typing import TYPE_CHECKING, Any, TypedDict
 
-import cv2
 from sqlalchemy import delete, func, insert, select, update
 
 from viseron.components.storage.const import COMPONENT as STORAGE_COMPONENT
 from viseron.components.storage.models import Recordings
 from viseron.components.storage.queries import get_recording_fragments
+from viseron.components.storage.util import move_file_atomic, write_jpeg_atomic
 from viseron.const import CAMERA_SEGMENT_DURATION
 from viseron.domains.camera.fragmenter import Fragment
 from viseron.domains.camera.schedule import resolve_timezone
@@ -267,17 +266,20 @@ class AbstractRecorder(ABC, RecorderBase):
                 frame,
                 objects,
             )
-        if not cv2.imwrite(thumbnail_path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 100]):
-            self._logger.error(f"Failed saving thumbnail {thumbnail_path} to disk")
-
+        self._save_thumbnail(thumbnail_path, frame)
         if self._config[CONFIG_RECORDER][CONFIG_THUMBNAIL][CONFIG_SAVE_TO_DISK]:
-            if not cv2.imwrite(
+            self._save_thumbnail(
                 os.path.join(self._camera.thumbnails_folder, "latest_thumbnail.jpg"),
                 frame,
-                [int(cv2.IMWRITE_JPEG_QUALITY), 100],
-            ):
-                self._logger.error("Failed saving latest_thumbnail.jpg to disk")
+            )
         return frame, thumbnail_path
+
+    def _save_thumbnail(self, path: str, frame: np.ndarray) -> None:
+        """Save a thumbnail to disk."""
+        try:
+            write_jpeg_atomic(frame, path)
+        except OSError as error:
+            self._logger.error(f"Failed to save thumbnail {path}: {error}")
 
     def start(
         self,
@@ -442,11 +444,13 @@ class AbstractRecorder(ABC, RecorderBase):
 
         clip_path = os.path.join(full_path, video_name)
 
-        create_directory(os.path.dirname(clip_path))
-        shutil.move(
-            event_clip,
-            clip_path,
-        )
+        try:
+            create_directory(os.path.dirname(clip_path))
+            move_file_atomic(event_clip, clip_path)
+        except OSError as error:
+            self._logger.error(f"Failed to save event clip {clip_path}: {error}")
+            os.remove(event_clip)
+            return None
         self._logger.debug(f"Moved event clip to {clip_path}")
 
         with self._storage.get_session() as session:

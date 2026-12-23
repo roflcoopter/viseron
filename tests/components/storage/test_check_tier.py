@@ -32,7 +32,7 @@ from viseron.const import CAMERA_SEGMENT_DURATION
 from viseron.domains.camera.schedule import schedule_active
 from viseron.helpers import utcnow
 
-from tests.common import BaseTestWithRecordings
+from tests.common import BaseTestWithRecordings, failing_copy, truncated_copy
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -1411,22 +1411,6 @@ RETRY_FAILED_MOVES = [
 ]
 
 
-def _truncated_copy(_src: str, dst: str) -> None:
-    """Replace shutil.copyfile with a copy that stops halfway without an error."""
-    with open(dst, "wb") as file:
-        file.write(FILE_CONTENT[:1])
-
-
-def _failing_copy(error: OSError) -> Callable[[str, str], None]:
-    """Return a replacement of shutil.copyfile that fails halfway through a file."""
-
-    def _copy(src: str, dst: str) -> None:
-        _truncated_copy(src, dst)
-        raise error
-
-    return _copy
-
-
 def _move_paths(
     tmp_path: Path, get_db_session: sessionmaker[Session]
 ) -> tuple[Path, Path]:
@@ -1527,9 +1511,9 @@ def test_move_file_to_destination_rejecting_chmod(
 @pytest.mark.parametrize(
     "copy_side_effect",
     [
-        pytest.param(_failing_copy(OSError(errno.EIO, "I/O")), id="io_error"),
-        pytest.param(_failing_copy(OSError(errno.EHOSTDOWN, "Down")), id="host_down"),
-        pytest.param(_truncated_copy, id="truncated_copy"),
+        pytest.param(failing_copy(OSError(errno.EIO, "I/O")), id="io_error"),
+        pytest.param(failing_copy(OSError(errno.EHOSTDOWN, "Down")), id="host_down"),
+        pytest.param(truncated_copy, id="truncated_copy"),
         # The destination folder went away, which must not be taken for a missing source
         pytest.param(FileNotFoundError(errno.ENOENT, "Gone"), id="destination_gone"),
     ],
@@ -1556,11 +1540,11 @@ def test_move_file_failure_keeps_source_for_retry(
 @pytest.mark.parametrize(
     ("retry_failed_moves", "copy_side_effect"),
     [
-        pytest.param(False, _failing_copy(OSError(errno.EIO, "I/O")), id="io_error"),
-        pytest.param(False, _truncated_copy, id="truncated_copy"),
+        pytest.param(False, failing_copy(OSError(errno.EIO, "I/O")), id="io_error"),
+        pytest.param(False, truncated_copy, id="truncated_copy"),
         # Waiting for a full destination would back up files in the source tier
-        pytest.param(True, _failing_copy(OSError(errno.ENOSPC, "Full")), id="no_space"),
-        pytest.param(True, _failing_copy(OSError(errno.EDQUOT, "Quota")), id="quota"),
+        pytest.param(True, failing_copy(OSError(errno.ENOSPC, "Full")), id="no_space"),
+        pytest.param(True, failing_copy(OSError(errno.EDQUOT, "Quota")), id="quota"),
     ],
 )
 def test_move_file_failure_drops_source(

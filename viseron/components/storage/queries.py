@@ -40,6 +40,8 @@ def get_recording_fragments(
     Only the latest occurrence of each file is selected using the CTE row_number.
     This is to accommodate for the case where a file has been copied to a succeeding
     tier but has not been deleted from the original tier yet.
+
+    Empty files are left out, since playback stops at a segment without content.
     """
     row_number = (
         func.row_number()
@@ -54,6 +56,7 @@ def get_recording_fragments(
         .where(Files.category == TIER_CATEGORY_RECORDER)
         .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
         .where(Files.duration.isnot(None))
+        .where(Files.size > 0)
         .where(
             or_(
                 # Fetch all files that start within the recording
@@ -100,7 +103,10 @@ def get_time_period_fragments(
     get_session: Callable[[], Session],
     now=None,
 ):
-    """Return a list of files for the requested time period."""
+    """Return a list of files for the requested time period.
+
+    Empty files are left out, since playback stops at a segment without content.
+    """
     start = datetime.datetime.fromtimestamp(start_timestamp, tz=datetime.timezone.utc)
     if end_timestamp:
         end = datetime.datetime.fromtimestamp(end_timestamp, tz=datetime.timezone.utc)
@@ -119,6 +125,7 @@ def get_time_period_fragments(
         .where(Files.category == TIER_CATEGORY_RECORDER)
         .where(Files.subcategory == TIER_SUBCATEGORY_SEGMENTS)
         .where(Files.duration.isnot(None))
+        .where(Files.size > 0)
         .where(
             or_(
                 # Fetch all files that start between the start and end timestamp

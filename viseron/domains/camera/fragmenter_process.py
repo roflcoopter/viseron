@@ -8,17 +8,20 @@ memory usage.
 from __future__ import annotations
 
 import datetime
-import errno
 import logging
 import os
 import re
 import shutil
 import subprocess as sp
+import time
+from contextlib import suppress
 from typing import TYPE_CHECKING
 
 import psutil
 from path import Path
 
+from viseron.components.storage.const import DISK_FULL_ERRNOS
+from viseron.components.storage.util import copy_file_atomic, move_file_atomic
 from viseron.domains.camera.const import MP4BOX_PATH
 from viseron.helpers import get_utc_offset
 from viseron.helpers.child_process_worker import ChildProcessWork
@@ -28,6 +31,14 @@ if TYPE_CHECKING:
     from multiprocessing.synchronize import Event
 
 TIMELAPSE_FFMPEG_TIMEOUT = 10
+
+# How long to retry mp4 files that do not fit in storage. The m4s files are retried for
+# about as long, until the encoder removes them from its playlist.
+MP4_RETRY_TIMEOUT = 60
+
+
+class SegmentsFolderFullError(Exception):
+    """Raised when a segment does not fit in the segments folder."""
 
 
 def _get_open_files(path: str, process: psutil.Process) -> list[str]:
@@ -142,6 +153,8 @@ class FragmenterWork(ChildProcessWork):
         self._timelapse_folder = timelapse_folder
         self._temp_timelapse_folder = temp_timelapse_folder
         self._worker_event = worker_event
+        # The segment that is retried since it does not fit in storage
+        self._retried_segment: str | None = None
         self._logger = logging.getLogger(fragmenter_logger_names(camera_identifier)[0])
         self._log_pipe: LogPipe
 
@@ -171,10 +184,14 @@ class FragmenterWork(ChildProcessWork):
             mp4s = mp4s[:5]
         for mp4 in mp4s:
             self._logger.debug(f"Processing {mp4}")
-            if mp4.split(".")[1] == "m4s":
-                self._handle_m4s(mp4)
-            else:
-                self._handle_mp4(mp4)
+            try:
+                if mp4.split(".")[1] == "m4s":
+                    self._handle_m4s(mp4)
+                else:
+                    self._handle_mp4(mp4)
+            except SegmentsFolderFullError:
+                # The segment is still pending, so the next command tries it again
+                break
 
         if cmd == "drain":
             return {"drained": True}
@@ -210,44 +227,27 @@ class FragmenterWork(ChildProcessWork):
             return False
         return True
 
-    def _segment_hook_mp4box(self, file: str, orig_ctime: datetime.datetime) -> None:
-        """Perform per fragment tasks before moving fragment to storage.
+    def _segment_hook(
+        self,
+        init_path: str,
+        segment_path: str,
+        filename: str,
+        orig_ctime: datetime.datetime,
+    ) -> None:
+        """Perform per segment tasks before moving a segment to storage.
 
-        Currently only used for extracting timelapse frames from fragments.
+        Currently only used for extracting timelapse frames from segments.
         """
         if self._timelapse_folder is None or self._temp_timelapse_folder is None:
             return
 
-        frame_filename = os.path.splitext(os.path.basename(file))[0] + ".jpg"
-        tmp_frame_path = os.path.join(self._temp_timelapse_folder, frame_filename)
-        frame_path = os.path.join(self._timelapse_folder, frame_filename)
-        init_path = os.path.join(
-            self.temp_segments_folder, file.split(".", maxsplit=1)[0], "clip_init.mp4"
-        )
-        segment_path = os.path.join(
-            self.temp_segments_folder, file.split(".", maxsplit=1)[0], "clip_1.m4s"
-        )
-
+        frame_filename = os.path.splitext(filename)[0] + ".jpg"
         self._extract_timelapse_frame(
-            init_path, segment_path, tmp_frame_path, frame_path, orig_ctime
-        )
-
-    def _segment_hook(self, file: str, orig_ctime: datetime.datetime) -> None:
-        """Perform per fragment tasks before moving fragment to storage.
-
-        Currently only used for extracting timelapse frames from fragments.
-        """
-        if self._timelapse_folder is None or self._temp_timelapse_folder is None:
-            return
-
-        frame_filename = os.path.splitext(os.path.basename(file))[0] + ".jpg"
-        tmp_frame_path = os.path.join(self._temp_timelapse_folder, frame_filename)
-        frame_path = os.path.join(self._timelapse_folder, frame_filename)
-        init_path = os.path.join(self.temp_segments_folder, "init.mp4")
-        segment_path = os.path.join(self.temp_segments_folder, file)
-
-        self._extract_timelapse_frame(
-            init_path, segment_path, tmp_frame_path, frame_path, orig_ctime
+            init_path,
+            segment_path,
+            os.path.join(self._temp_timelapse_folder, frame_filename),
+            os.path.join(self._timelapse_folder, frame_filename),
+            orig_ctime,
         )
 
     def _extract_timelapse_frame(
@@ -281,7 +281,7 @@ class FragmenterWork(ChildProcessWork):
             if result.returncode == 0:
                 self._logger.debug(f"Timelapse: Extracted frame {tmp_frame_path}")
                 self._send_files_metadata(frame_path, orig_ctime, None)
-                shutil.move(tmp_frame_path, frame_path)
+                move_file_atomic(tmp_frame_path, frame_path)
             else:
                 self._logger.warning(
                     f"Timelapse: Failed to extract frame {frame_path}: {result.stderr}"
@@ -295,6 +295,8 @@ class FragmenterWork(ChildProcessWork):
             self._logger.error(
                 f"Timelapse: Error extracting frame {frame_path}: {error}"
             )
+            if isinstance(error, OSError) and error.errno in DISK_FULL_ERRNOS:
+                self._send_no_space_left(frame_path)
 
         finally:
             try:
@@ -302,76 +304,67 @@ class FragmenterWork(ChildProcessWork):
             except FileNotFoundError:
                 pass
 
-    def _move_to_segments_folder_mp4box(
-        self, file: str, orig_ctime: datetime.datetime
+    def _publish_segment(
+        self,
+        init_path: str,
+        segment_path: str,
+        filename: str,
+        orig_ctime: datetime.datetime,
+        duration: float,
     ) -> None:
-        """Move fragmented mp4 created by mp4box to segments folder."""
-        self._segment_hook_mp4box(file, orig_ctime)
-        try:
-            shutil.move(
-                os.path.join(
-                    self.temp_segments_folder,
-                    file.split(".", maxsplit=1)[0],
-                    "clip_1.m4s",
-                ),
-                os.path.join(
-                    self.segments_folder, file.split(".", maxsplit=1)[0] + ".m4s"
-                ),
-            )
-            shutil.move(
-                os.path.join(
-                    self.temp_segments_folder,
-                    file.split(".", maxsplit=1)[0],
-                    "clip_init.mp4",
-                ),
-                os.path.join(self.segments_folder, "init.mp4"),
-            )
-        except FileNotFoundError:
-            self._logger.debug(f"{file} not found")
+        """Move a segment to the segments folder.
 
-    def _move_to_segments_folder(
-        self, file: str, orig_ctime: datetime.datetime
-    ) -> None:
-        """Move fragmented mp4 created by encoder to segments folder."""
-        self._segment_hook(file, orig_ctime)
+        The init file goes first since the segment can't be played without it.
+        """
+        if filename != self._retried_segment:
+            self._segment_hook(init_path, segment_path, filename, orig_ctime)
+
+        dst = os.path.join(self.segments_folder, filename)
+        self._send_files_metadata(dst, orig_ctime, duration)
         try:
-            shutil.move(
-                os.path.join(self.temp_segments_folder, file),
-                os.path.join(self.segments_folder, file),
-            )
-            shutil.copy(
-                os.path.join(self.temp_segments_folder, "init.mp4"),
-                os.path.join(self.segments_folder, "init.mp4"),
-            )
+            # Empty from when the encoder is restarted until its first new segment
+            if os.path.getsize(init_path):
+                copy_file_atomic(
+                    init_path, os.path.join(self.segments_folder, "init.mp4")
+                )
+            move_file_atomic(segment_path, dst)
         except FileNotFoundError:
-            self._logger.debug(f"{file} not found", exc_info=True)
-        except OSError as err:
-            if err.errno == errno.ENOSPC:
+            self._logger.debug(f"{segment_path} not found", exc_info=True)
+        except OSError as error:
+            if error.errno not in DISK_FULL_ERRNOS:
+                raise
+            if self._retried_segment is None:
                 self._logger.error(
-                    "No space left on device, trigger tier check",
-                    exc_info=err,
+                    f"No space left in {self.segments_folder}, new segments are "
+                    f"dropped unless there is space for them within a minute: {error}"
                 )
-                self._worker_event.clear()
-                self.output_queue.put(
-                    {
-                        "error": "no_space_left",
-                    }
-                )
-                self._worker_event.wait(timeout=1)
+            self._retried_segment = filename
+            self._send_no_space_left(dst)
+            raise SegmentsFolderFullError from error
+        else:
+            self._retried_segment = None
+
+    def _send_to_parent(self, item: dict) -> None:
+        """Send item to the parent process, waiting for it to be handled."""
+        self._worker_event.clear()
+        self.output_queue.put(item)
+        self._worker_event.wait(timeout=1)
+
+    def _send_no_space_left(self, path: str) -> None:
+        """Report that there is no space left to write path."""
+        self._send_to_parent({"error": "no_space_left", "path": path})
 
     def _send_files_metadata(
         self, path: str, orig_ctime: datetime.datetime, duration: float | None
     ) -> None:
         """Save temporary metadata which is later used when inserting into the DB."""
-        self._worker_event.clear()
-        self.output_queue.put(
+        self._send_to_parent(
             {
                 "path": path,
                 "orig_ctime": orig_ctime,
                 "duration": duration,
             }
         )
-        self._worker_event.wait(timeout=1)
 
     def _read_m3u8_mp4box(self, file: str) -> str:
         """Read m3u8 file created by MP4Box."""
@@ -396,54 +389,60 @@ class FragmenterWork(ChildProcessWork):
 
     def _handle_mp4(self, file: str) -> None:
         """Handle mp4 files."""
+        path = os.path.join(self.temp_segments_folder, file)
+        stem = file.split(".", maxsplit=1)[0]
+        outdir = os.path.join(self.temp_segments_folder, stem)
         try:
             if self._mp4box_command(file):
                 extinf = _extract_extinf_number(
                     self._read_m3u8_mp4box(file), "clip_1.m4s"
                 )
                 if extinf:
-                    orig_ctime = _get_orig_ctime(file, None)
-                    self._send_files_metadata(
-                        os.path.join(
-                            self.segments_folder,
-                            file.split(".", maxsplit=1)[0] + ".m4s",
-                        ),
-                        orig_ctime,
+                    self._publish_segment(
+                        os.path.join(outdir, "clip_init.mp4"),
+                        os.path.join(outdir, "clip_1.m4s"),
+                        f"{stem}.m4s",
+                        _get_orig_ctime(file, None),
                         extinf,
                     )
-                    self._move_to_segments_folder_mp4box(file, orig_ctime)
                 else:
                     self._logger.error(f"Failed to get extinf for {file}")
+        except SegmentsFolderFullError:
+            if time.time() - os.path.getmtime(path) < MP4_RETRY_TIMEOUT:
+                shutil.rmtree(outdir)
+                raise
+            self._logger.debug(f"Dropping {file}, it never fit in storage")
         except Exception as err:  # pylint: disable=broad-except
             self._logger.error(f"Failed to fragment {file}", exc_info=err)
 
         try:
-            os.remove(os.path.join(self.temp_segments_folder, file))
-            shutil.rmtree(
-                os.path.join(self.temp_segments_folder, file.split(".", maxsplit=1)[0]),
-            )
+            os.remove(path)
+            shutil.rmtree(outdir)
         except FileNotFoundError as err:
             self._logger.error("Failed to delete broken fragment", exc_info=err)
 
     def _handle_m4s(self, file: str) -> None:
         """Handle m4s (fragmented mp4) files."""
+        path = os.path.join(self.temp_segments_folder, file)
         try:
             m3u8 = self._read_m3u8()
             extinf = _extract_extinf_number(m3u8, file)
-            program_date_time = _extract_program_date_time(m3u8, file)
             if extinf:
-                orig_ctime = _get_orig_ctime(file, program_date_time)
-                self._send_files_metadata(
-                    os.path.join(self.segments_folder, file), orig_ctime, extinf
+                self._publish_segment(
+                    os.path.join(self.temp_segments_folder, "init.mp4"),
+                    path,
+                    file,
+                    _get_orig_ctime(file, _extract_program_date_time(m3u8, file)),
+                    extinf,
                 )
-                self._move_to_segments_folder(file, orig_ctime)
+            elif self._retried_segment is not None:
+                self._logger.debug(f"Dropping {file}, it never fit in storage")
             else:
                 self._logger.error(f"Failed to get extinf for {file}")
-                os.remove(os.path.join(self.temp_segments_folder, file))
+        except SegmentsFolderFullError:
+            raise
         except Exception as err:  # pylint: disable=broad-except
             self._logger.error(f"Failed to process m4s file {file}", exc_info=err)
-        finally:
-            try:
-                os.remove(os.path.join(self.temp_segments_folder, file))
-            except FileNotFoundError:
-                pass
+
+        with suppress(FileNotFoundError):
+            os.remove(path)

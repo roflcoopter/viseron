@@ -4,20 +4,18 @@ from __future__ import annotations
 
 import contextlib
 import datetime
-import errno
 import logging
 import os
-import shutil
 import threading
-import uuid
 from typing import TYPE_CHECKING, cast
 
 import numpy as np
 from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.orm import scoped_session, sessionmaker
 
-from viseron.components.storage.const import ENGINE, TEMP_FILE_PREFIX
+from viseron.components.storage.const import DISK_FULL_ERRNOS, ENGINE
 from viseron.components.storage.models import Files, Recordings
+from viseron.components.storage.util import copy_file_atomic
 from viseron.const import CAMERA_SEGMENT_DURATION
 from viseron.domains.camera.schedule import schedule_state_changes
 from viseron.helpers import utcnow
@@ -39,8 +37,6 @@ LOGGER = logging.getLogger(__name__)
 # Upper bound on the schedule windows the fast-path gate resolves before giving
 # up and letting the full check decide.
 MAX_SCHEDULE_CHANGES = 100
-
-DESTINATION_FULL_ERRNOS = (errno.ENOSPC, errno.EDQUOT)
 
 FILES_DTYPE = np.dtype(
     [
@@ -918,34 +914,6 @@ def _file_is_missing(path: str) -> bool:
     return False
 
 
-def _raise_on_size_mismatch(src: str, dst: str) -> None:
-    """Raise if a copy is not complete, soft mounts can truncate without an error."""
-    src_size, dst_size = os.path.getsize(src), os.path.getsize(dst)
-    if src_size != dst_size:
-        raise OSError(f"Copied {dst_size} of {src_size} bytes from {src} to {dst}")
-
-
-def _copy_file_atomic(src: str, dst: str) -> None:
-    """Copy src to dst so that dst can only be seen complete.
-
-    A rename is only atomic within a filesystem, so the temporary file has to be next
-    to dst. Should it be left behind by a crash, OrphanedFilesCleanup removes it.
-    """
-    directory, filename = os.path.split(dst)
-    os.makedirs(directory, exist_ok=True)
-    tmp_dst = os.path.join(
-        directory, f"{TEMP_FILE_PREFIX}{filename}.{uuid.uuid4().hex}"
-    )
-    try:
-        shutil.copyfile(src, tmp_dst)
-        _raise_on_size_mismatch(src, tmp_dst)
-        os.replace(tmp_dst, dst)
-    except OSError:
-        with contextlib.suppress(OSError):
-            os.remove(tmp_dst)
-        raise
-
-
 def move_file(
     get_session: Callable[..., Session],
     src: str,
@@ -966,14 +934,14 @@ def move_file(
     """
     logger.debug("Moving file from %s to %s", src, dst)
     try:
-        _copy_file_atomic(src, dst)
+        copy_file_atomic(src, dst)
     except OSError as error:
         logger.debug(f"Failed to copy file {src} to {dst}: {error}")
         # A full destination is not an outage to wait for, and a missing source can
         # never be moved
         keep_source = (
             retry_failed_moves
-            and error.errno not in DESTINATION_FULL_ERRNOS
+            and error.errno not in DISK_FULL_ERRNOS
             and not _file_is_missing(src)
         )
         if not keep_source:

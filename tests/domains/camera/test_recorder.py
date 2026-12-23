@@ -2,19 +2,30 @@
 
 from __future__ import annotations
 
+import builtins
 import datetime
+import errno
+import os
+import shutil
 import time
 from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 from unittest.mock import MagicMock, Mock, call, patch
 
+import cv2
+import numpy as np
 import pytest
 from sqlalchemy import insert
 from sqlalchemy.orm import Session
 
 from viseron.components.storage.models import Files, Recordings, TriggerTypes
 from viseron.domains.camera import AbstractCamera
-from viseron.domains.camera.const import CONFIG_CREATE_EVENT_CLIP, CONFIG_RECORDER
+from viseron.domains.camera.const import (
+    CONFIG_CREATE_EVENT_CLIP,
+    CONFIG_RECORDER,
+    CONFIG_SAVE_TO_DISK,
+    CONFIG_THUMBNAIL,
+)
 from viseron.domains.camera.recorder import (
     AbstractRecorder,
     RecorderBase,
@@ -23,10 +34,20 @@ from viseron.domains.camera.recorder import (
     get_recordings,
 )
 
-from tests.common import MockCamera
+from tests.common import (
+    MockCamera,
+    failing_copy,
+    failing_open,
+    replace_across_devices,
+)
 
 if TYPE_CHECKING:
+    from pathlib import Path
+    from types import ModuleType
+
     from viseron import Viseron
+
+DISK_FULL_ERROR = OSError(errno.ENOSPC, "No space left on device")
 
 
 @pytest.fixture(scope="function")
@@ -512,7 +533,7 @@ class TestAbstractRecorder:
 
         with (
             patch.object(recorder._storage, "get_session") as mock_get_session,
-            patch("shutil.move") as _,
+            patch("viseron.domains.camera.recorder.move_file_atomic"),
             patch("viseron.domains.camera.recorder.sleep"),
         ):
             mock_get_session.return_value = get_db_session()
@@ -521,3 +542,79 @@ class TestAbstractRecorder:
 
             assert result == expected
             assert result == expected
+
+    @pytest.mark.parametrize(
+        ("module", "function", "side_effect"),
+        [
+            pytest.param(os, "makedirs", DISK_FULL_ERROR, id="folder"),
+            pytest.param(shutil, "copyfile", failing_copy(DISK_FULL_ERROR), id="clip"),
+        ],
+    )
+    def test_event_clip_that_does_not_fit_is_dropped(
+        self,
+        module: ModuleType,
+        function: str,
+        side_effect: OSError | Callable[..., None],
+        tmp_path: Path,
+        get_db_session: Callable[[], Session],
+        recorder: ConcreteTestRecorder,
+        add_db_recording: Callable[..., None],
+        create_recording: Callable[..., Recording],
+        add_segment_to_session: Callable[[datetime.datetime, float], None],
+    ) -> None:
+        """The clip must not pile up in the temp folder, which is often in memory."""
+        add_db_recording()
+        recording = create_recording()
+        add_segment_to_session(recording.start_time, 5.0)
+        event_clip = tmp_path / "temp" / "clip.mp4"
+        event_clip.parent.mkdir()
+        event_clip.write_bytes(b"event clip")
+        event_clips_folder = tmp_path / "event_clips"
+        recorder._camera.fragmenter = MagicMock()
+        recorder._camera.fragmenter.concatenate_fragments.return_value = str(event_clip)
+        recorder._camera.event_clips_folder = str(event_clips_folder)
+
+        with (
+            patch.object(recorder._storage, "get_session", get_db_session),
+            patch("viseron.domains.camera.recorder.sleep"),
+            patch.object(os, "rename", side_effect=replace_across_devices()),
+            patch.object(os, "replace", side_effect=replace_across_devices()),
+            patch.object(module, function, side_effect=side_effect),
+        ):
+            result = recorder._concatenate_fragments(recording)
+
+        assert result is None
+        assert recording.clip_path is None
+        assert not [path for path in tmp_path.rglob("*") if path.is_file()]
+        recorder._logger.error.assert_called_once()  # type: ignore[attr-defined]
+
+    def test_thumbnail_is_saved(
+        self, tmp_path: Path, recorder: ConcreteTestRecorder
+    ) -> None:
+        """The thumbnail is saved by recording, and as the latest one if configured."""
+        recorder._config = {
+            CONFIG_RECORDER: {CONFIG_THUMBNAIL: {CONFIG_SAVE_TO_DISK: True}}
+        }
+        recorder._camera.thumbnails_folder = str(tmp_path)
+
+        _, path = recorder.create_thumbnail(1, np.zeros((10, 20, 3), np.uint8), [])
+
+        assert path == str(tmp_path / "1.jpg")
+        assert cv2.imread(path).shape == (10, 20, 3)
+        assert sorted(os.listdir(tmp_path)) == ["1.jpg", "latest_thumbnail.jpg"]
+
+    def test_thumbnail_failure_does_not_stop_the_recording(
+        self, tmp_path: Path, recorder: ConcreteTestRecorder
+    ) -> None:
+        """Segments might still fit when the thumbnail does not."""
+        recorder._config = {
+            CONFIG_RECORDER: {CONFIG_THUMBNAIL: {CONFIG_SAVE_TO_DISK: False}}
+        }
+        recorder._camera.thumbnails_folder = str(tmp_path)
+
+        with patch.object(builtins, "open", side_effect=failing_open(DISK_FULL_ERROR)):
+            _, path = recorder.create_thumbnail(1, np.zeros((10, 20, 3), np.uint8), [])
+
+        assert path == str(tmp_path / "1.jpg")
+        assert not list(tmp_path.iterdir())
+        recorder._logger.error.assert_called_once()  # type: ignore[attr-defined]

@@ -6,7 +6,7 @@ import datetime
 from typing import TYPE_CHECKING
 
 import pytest
-from sqlalchemy import insert
+from sqlalchemy import insert, select, update
 
 from tests.common import BaseTestWithRecordings
 from viseron.components.storage.const import (
@@ -126,6 +126,31 @@ class TestQueries(BaseTestWithRecordings):
         assert len(files) == 15
         assert files[4].tier_id == 0
         assert files[5].tier_id == 1
+
+    def test_empty_segments_are_not_played(self) -> None:
+        """An empty segment stops playback, while a missing one is skipped as a gap.
+
+        Segments could end up empty when they were written to a full disk.
+        """
+        with self._get_db_session() as session:
+            paths = session.scalars(
+                select(Files.path)
+                .where(Files.camera_identifier == "test")
+                .order_by(Files.orig_ctime)
+            ).all()
+            session.execute(update(Files).where(Files.path == paths[6]).values(size=0))
+            session.commit()
+
+        recording = get_recording_fragments(3, 5, self._get_db_session)
+        time_period = get_time_period_fragments(
+            ["test"],
+            self._now.timestamp(),
+            self._simulated_now.timestamp(),
+            self._get_db_session,
+        )
+
+        assert [file.path for file in recording] == [paths[4], paths[5], paths[7]]
+        assert [file.path for file in time_period] == paths[:6] + paths[7:]
 
 
 _TIMELAPSE_EPOCH = 1_700_000_000

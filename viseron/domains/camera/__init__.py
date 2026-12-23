@@ -31,6 +31,7 @@ from viseron.components.storage.const import (
     TIER_SUBCATEGORY_THUMBNAILS,
 )
 from viseron.components.storage.models import Files, TriggerTypes
+from viseron.components.storage.util import write_jpeg_atomic
 from viseron.components.webserver.const import COMPONENT as WEBSERVER_COMPONENT
 from viseron.const import TEMP_DIR
 from viseron.domain_registry import DomainEntry, DomainState
@@ -47,7 +48,6 @@ from viseron.events import EventData, EventEmptyData
 from viseron.helpers import (
     annotate_frame,
     calculate_absolute_coords,
-    create_directory,
     draw_objects,
     escape_string,
     utcnow,
@@ -676,8 +676,10 @@ class AbstractCamera(AbstractDomain):
 
         path = os.path.join(folder, filename)
         self._logger.debug(f"Saving snapshot to {path}")
-        create_directory(folder)
-        cv2.imwrite(path, frame, [int(cv2.IMWRITE_JPEG_QUALITY), 100])
+        try:
+            write_jpeg_atomic(frame, path)
+        except OSError as error:
+            self._logger.error(f"Failed to save snapshot {path}: {error}")
         return path
 
     def save_snapshot(

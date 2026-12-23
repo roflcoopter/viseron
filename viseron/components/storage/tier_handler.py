@@ -371,15 +371,13 @@ class TierHandler(FileSystemEventHandler):
 
     def on_any_event(self, event: FileSystemEvent) -> None:
         """Handle file system events."""
-        src_path = _src_path(event)
-
-        filename = os.path.basename(src_path)
-        if filename in self._storage.ignored_files:
-            return
+        filename = os.path.basename(_src_path(event))
         if filename.startswith(TEMP_FILE_PREFIX):
-            # Renaming the temporary file is what creates the destination of a move
+            # Renaming the temporary file is what creates its destination
             if isinstance(event, FileMovedEvent):
-                self._event_queue.put(FileCreatedEvent(event.dest_path))
+                self.on_any_event(FileCreatedEvent(event.dest_path))
+            return
+        if filename in self._storage.ignored_files:
             return
         self._event_queue.put(event)
 
