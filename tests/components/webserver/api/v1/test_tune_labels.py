@@ -99,9 +99,7 @@ def fixture_tune_labels() -> Any:
             / "tuning"
             / "labels.py"
         )
-        labels_spec = importlib.util.spec_from_file_location(
-            LABELS_MODULE, labels_path
-        )
+        labels_spec = importlib.util.spec_from_file_location(LABELS_MODULE, labels_path)
         labels_module = importlib.util.module_from_spec(labels_spec)
         sys.modules[LABELS_MODULE] = labels_module
         assert labels_spec.loader is not None  # noqa: S101
