@@ -243,22 +243,27 @@ class TestRecorderBase:
         mock_delete_recording: Mock,
         vis: Viseron,
     ):
-        """Test delete_recording."""
+        """delete_recording returns the deleted rows.
+
+        An empty result means nothing matched, which lets the API answer
+        not-found instead of an internal error.
+        """
         mock_delete_recording.return_value = []
         recorder_base = Recorder(vis, MagicMock(), MockCamera())
         result = recorder_base.delete_recording(
             datetime.timedelta(seconds=time.localtime().tm_gmtoff)
         )
-        assert result is False
+        assert result == []
 
-        mock_delete_recording.return_value = [
+        deleted = [
             MagicMock(spec=Recordings),
             MagicMock(spec=Recordings),
         ]
+        mock_delete_recording.return_value = deleted
         result = recorder_base.delete_recording(
             datetime.timedelta(seconds=time.localtime().tm_gmtoff)
         )
-        assert result is True
+        assert result == deleted
 
 
 #

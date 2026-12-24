@@ -187,20 +187,21 @@ class RecorderBase:
 
     def delete_recording(
         self, utc_offset: datetime.timedelta, date=None, recording_id=None
-    ) -> bool:
+    ) -> Sequence[Recordings]:
         """Delete a single recording.
 
         We dont have to delete the segments as they will be deleted by the tier
         handler the next time it runs.
+
+        Returns the deleted recordings, so that an empty result can be told
+        apart from a successful delete.
         """
-        return bool(
-            delete_recordings(
-                self._storage.get_session,
-                self._camera.identifier,
-                utc_offset,
-                date=date,
-                recording_id=recording_id,
-            )
+        return delete_recordings(
+            self._storage.get_session,
+            self._camera.identifier,
+            utc_offset,
+            date=date,
+            recording_id=recording_id,
         )
 
     @property

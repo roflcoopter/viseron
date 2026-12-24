@@ -225,16 +225,18 @@ class RecordingsAPIHandler(BaseAPIHandler):
             )
             return
 
-        # Try to delete recording
-        if await self.run_in_executor(
+        # Try to delete recording; the recorder returns the deleted recordings,
+        # so an empty result means the recording does not exist
+        deleted = await self.run_in_executor(
             camera.recorder.delete_recording, self.utc_offset, date, recording_id
-        ):
-            await self.response_success()
-            return
-        self.response_error(
-            HTTPStatus.INTERNAL_SERVER_ERROR,
-            reason=(
-                f"Failed to delete recording. Date={date} recording_id={recording_id}"
-            ),
         )
+        if not deleted:
+            self.response_error(
+                HTTPStatus.NOT_FOUND,
+                reason=(
+                    f"Recording not found. Date={date} recording_id={recording_id}"
+                ),
+            )
+            return
+        await self.response_success()
         return
