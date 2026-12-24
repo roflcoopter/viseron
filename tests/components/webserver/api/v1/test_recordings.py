@@ -274,11 +274,15 @@ class TestRecordingsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
             )
             assert response.code == 404
 
-    def test_delete_recording_failure(self):
-        """Test deleting recording when deletion fails."""
+    def test_delete_recording_not_found(self):
+        """Deleting a recording that does not exist reports not-found.
+
+        The recorder returns no deleted rows when nothing matched, and the API
+        must turn that into a 404 instead of an internal error.
+        """
         mock_camera = MockCamera(identifier="test")
         mock_camera.recorder = MagicMock()
-        mock_camera.recorder.delete_recording.return_value = False
+        mock_camera.recorder.delete_recording.return_value = []
 
         with patch(
             "viseron.components.webserver.request_handler.ViseronRequestHandler"
@@ -289,4 +293,4 @@ class TestRecordingsApiHandler(TestAppBaseNoAuth, BaseTestWithRecordings):
                 "/api/v1/recordings/test/1",
                 method="DELETE",
             )
-            assert response.code == 500
+            assert response.code == 404
