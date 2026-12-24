@@ -329,11 +329,9 @@ class Device:
                 daylight_savings = self._config.get(
                     CONFIG_DEVICE_DAYLIGHT_SAVINGS, False
                 )
-                timezone = (
-                    {"TZ": self._config.get(CONFIG_DEVICE_TIMEZONE)}
-                    if self._config.get(CONFIG_DEVICE_TIMEZONE)
-                    else None
-                )
+                # set_system_date_and_time wraps the timezone string in the
+                # {"TZ": ...} structure itself, so pass it unwrapped
+                timezone = self._config.get(CONFIG_DEVICE_TIMEZONE)
 
                 await self.set_system_date_and_time(
                     datetime_type=datetime_type,
