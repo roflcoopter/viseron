@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from typing import TYPE_CHECKING
 
@@ -127,6 +128,43 @@ def test_no_safety_timer_when_max_duration_zero(
     )
     detector.set_motion_detected(True)
     assert detector._safety_timer is None
+
+
+@pytest.mark.usefixtures("_setup_camera")
+def test_stale_safety_timer_does_not_clear_retriggered_motion(
+    vis: MockViseron,
+) -> None:
+    """A fired safety timer that was replaced must not clear the new motion.
+
+    ``Timer.cancel()`` cannot stop a callback that already started, so motion
+    retriggered around ``max_motion_duration`` can race the stale safety-clear
+    callback: ``set_motion_detected`` registers a fresh timer, and only the
+    stale fire may run afterwards. The stale fire must be a no-op instead of
+    clobbering the fresh timer and clearing the retriggered motion.
+    """
+    detector = ConcreteExternal(
+        vis, COMPONENT, _config(max_motion_duration=30), CAMERA_IDENTIFIER
+    )
+    try:
+        # Emulate a safety timer that already fired but whose callback has not
+        # acquired the timer lock yet.
+        stale_timer = threading.Timer(0.2, detector._safety_clear)
+        stale_timer.daemon = True
+        stale_timer.start()
+
+        # Fresh motion arrives before the stale callback runs.
+        detector.set_motion_detected(True)
+        assert detector.motion_detected is True
+
+        stale_timer.join(timeout=1.0)
+
+        # The stale fire must not clear motion retriggered after it fired, and
+        # must not drop the safety timer registered by the retrigger.
+        assert detector.motion_detected is True
+        assert detector._safety_timer is not None
+        assert detector._safety_timer.is_alive()
+    finally:
+        detector.stop()
 
 
 @pytest.mark.usefixtures("_setup_camera")
