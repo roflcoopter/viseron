@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import logging
 import os
 import pickle
@@ -13,6 +14,7 @@ from unittest.mock import MagicMock
 
 import pytest
 from apscheduler.triggers.cron import CronTrigger
+from sqlalchemy import select
 
 from viseron.components.storage.const import TEMP_FILE_PREFIX
 from viseron.components.storage.jobs import (
@@ -21,9 +23,12 @@ from viseron.components.storage.jobs import (
     OrphanedDatabaseFilesCleanup,
     OrphanedEventClipsCleanup,
     OrphanedFilesCleanup,
+    OrphanedMotionCleanup,
     OrphanedThumbnailsCleanup,
 )
+from viseron.components.storage.models import Files, Motion
 from viseron.exceptions import DomainNotRegisteredError
+from viseron.helpers import utcnow
 from viseron.viseron_types import SnapshotDomain
 
 if TYPE_CHECKING:
@@ -155,3 +160,58 @@ def test_orphaned_files_cleanup_keeps_files_being_written(
     OrphanedFilesCleanup.work(runner)
 
     assert os.listdir(tmp_path) == [being_written.name]
+
+
+def test_motion_cleanup_without_snapshots(
+    get_db_session: sessionmaker[Session],
+) -> None:
+    """Motion without a snapshot follows the camera's retained footage."""
+    oldest_segment = utcnow() - datetime.timedelta(days=1)
+    before = oldest_segment - datetime.timedelta(minutes=1)
+    after = oldest_segment + datetime.timedelta(minutes=1)
+    with get_db_session() as session:
+        session.add(
+            Files(
+                camera_identifier="camera",
+                category="recorder",
+                subcategory="segments",
+                tier_id=0,
+                tier_path="/",
+                path="/segments/1.m4s",
+                directory="/segments",
+                filename="1.m4s",
+                size=100,
+                orig_ctime=oldest_segment,
+            )
+        )
+        for camera, end, path in (
+            ("camera", before, None),
+            ("camera", after, None),
+            ("camera", None, None),
+            ("camera", after, "/missing.jpg"),
+            ("other", before, None),
+        ):
+            session.add(
+                Motion(
+                    camera_identifier=camera,
+                    start_time=before,
+                    end_time=end,
+                    created_at=before,
+                    snapshot_path=path,
+                )
+            )
+        session.commit()
+
+    runner = MagicMock(kill_event=threading.Event(), get_session=get_db_session)
+    OrphanedMotionCleanup.work(runner)
+
+    with get_db_session() as session:
+        assert session.execute(
+            select(
+                Motion.camera_identifier, Motion.end_time, Motion.snapshot_path
+            ).order_by(Motion.id)
+        ).all() == [
+            ("camera", after, None),
+            ("camera", None, None),
+            ("other", before, None),
+        ]

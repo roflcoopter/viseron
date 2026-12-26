@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import setproctitle
 from apscheduler.triggers.cron import CronTrigger
-from sqlalchemy import and_, delete, exists, func, select
+from sqlalchemy import and_, delete, exists, func, or_, select
 from sqlalchemy.orm import sessionmaker
 
 from viseron.components.storage.const import (
@@ -47,7 +47,7 @@ if TYPE_CHECKING:
     from multiprocessing.synchronize import Event
 
     from apscheduler.triggers.interval import IntervalTrigger
-    from sqlalchemy import CursorResult
+    from sqlalchemy import ColumnElement, CursorResult
     from sqlalchemy.orm import Session
 
     from viseron import Viseron
@@ -229,6 +229,24 @@ class BaseTableCleanupJob(BaseCleanupJob):
         # Calculate cutoff time for 5 minutes ago
         cutoff_time = utcnow() - datetime.timedelta(minutes=5)
 
+        orphaned: ColumnElement[bool] = ~exists().where(Files.path == path_column)
+        if table is Motion:
+            # External detectors can report motion without a snapshot. Keep it
+            # until the camera's oldest remaining segment is past the event.
+            oldest_segment = (
+                select(func.min(Files.orig_ctime))
+                .where(
+                    Files.camera_identifier == Motion.camera_identifier,
+                    Files.category == TIER_CATEGORY_RECORDER,
+                    Files.subcategory == TIER_SUBCATEGORY_SEGMENTS,
+                )
+                .scalar_subquery()
+            )
+            orphaned = or_(
+                and_(Motion.snapshot_path.is_not(None), orphaned),
+                and_(Motion.snapshot_path.is_(None), Motion.end_time < oldest_segment),
+            )
+
         while True:
             if runner.kill_event.is_set():
                 break
@@ -239,7 +257,7 @@ class BaseTableCleanupJob(BaseCleanupJob):
                 .where(
                     and_(
                         table.id > last_id,
-                        ~exists().where(Files.path == path_column),
+                        orphaned,
                         table.created_at
                         < cutoff_time,  # Only consider records older than 5 minutes
                     )
@@ -889,12 +907,7 @@ class OrphanedObjectsCleanup(BaseTableCleanupJob):
 
 
 class OrphanedMotionCleanup(BaseTableCleanupJob):
-    """Cleanup job that removes orphaned motion detection records from the database.
-
-    Deletes records from the Motion table where the referenced snapshot file
-    no longer exists in the Files table, ensuring that motion detections
-    without associated files are removed.
-    """
+    """Expire motion by snapshot availability or, without a snapshot, by footage."""
 
     @property
     def name(self) -> str:
