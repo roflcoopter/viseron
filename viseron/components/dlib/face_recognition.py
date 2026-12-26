@@ -98,7 +98,9 @@ class FaceRecognition(AbstractFaceRecognition):
         )
         self._logger.debug(f"Faces found: {faces}")
 
-        for face, coordinates in faces:
+        for face, (top, right, bottom, left) in faces:
+            # Dlib reports face locations relative to the crop.
+            coordinates = (left + x1, top + y1, right + x1, bottom + y1)
             if face != "unknown":
                 self.known_face_found(
                     face, coordinates, post_processor_frame.shared_frame
