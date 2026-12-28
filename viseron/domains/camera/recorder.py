@@ -280,6 +280,7 @@ class AbstractRecorder(ABC, RecorderBase):
             write_jpeg_atomic(frame, path)
         except OSError as error:
             self._logger.error(f"Failed to save thumbnail {path}: {error}")
+            self._storage.disk_monitor.report_write_error(path, error)
 
     def start(
         self,
@@ -449,6 +450,7 @@ class AbstractRecorder(ABC, RecorderBase):
             move_file_atomic(event_clip, clip_path)
         except OSError as error:
             self._logger.error(f"Failed to save event clip {clip_path}: {error}")
+            self._storage.disk_monitor.report_write_error(clip_path, error)
             os.remove(event_clip)
             return None
         self._logger.debug(f"Moved event clip to {clip_path}")

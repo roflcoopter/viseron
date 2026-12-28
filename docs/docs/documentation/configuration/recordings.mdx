@@ -283,6 +283,8 @@ To use the same retention rules for all cameras it is recommended to use the [st
 
 Size based retention rules are calculated **per camera**, meaning that if you have 2 cameras and set a `max_size` of 1 GB, each camera can store 1 GB of recordings for a total of 2 GB.
 
+Make sure that the total for all cameras fits on the disk, see [When the disk is full](#when-the-disk-is-full).
+
 :::
 
 Example configuration to set retention rules for all cameras:
@@ -381,6 +383,21 @@ ffmpeg: # or any other camera component
 
 </TabItem>
 </Tabs>
+
+## When the disk is full
+
+If your retention rules allow for more recordings than the disk can hold, the disk fills up before the rules are met.
+New recordings are then **not** saved until there is enough space again.
+Viseron keeps trying for about a minute to save footage that does not fit, and then drops it.
+
+To solve it, free up space on the disk or lower your retention rules.
+New recordings are saved again as soon as there is enough space, you do not have to restart Viseron.
+
+### Find out if a disk is full
+
+- Each disk that has a [tier](/components-explorer/components/storage#tiers) has a [binary sensor](/components-explorer/components/mqtt#binary-sensor-topics) that turns on when files have failed to save for 30 seconds. It turns off when no file has failed for 2 minutes.
+- The [`storage/status` event](/docs/documentation/configuration/system_events#storage) is dispatched at the same time, which you can use to get notified.
+- An error with the name of the disk is logged.
 
 ## Recording schedule
 

@@ -204,6 +204,11 @@ class TierHandler(FileSystemEventHandler):
         """Return tier id."""
         return self._tier_id
 
+    @property
+    def path(self) -> str:
+        """Return the folder that the files are stored in."""
+        return self._path
+
     def add_file_handler(self, path: str, pattern: str) -> None:
         """Add file handler to webserver."""
         self._logger.debug(f"Adding handler for /files{pattern}")

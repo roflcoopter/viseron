@@ -680,6 +680,7 @@ class AbstractCamera(AbstractDomain):
             write_jpeg_atomic(frame, path)
         except OSError as error:
             self._logger.error(f"Failed to save snapshot {path}: {error}")
+            self._storage.disk_monitor.report_write_error(path, error)
         return path
 
     def save_snapshot(

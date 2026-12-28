@@ -15,6 +15,8 @@ import pytest
 
 from viseron.components.storage.util import (
     copy_file_atomic,
+    get_device,
+    get_mount_point,
     move_file_atomic,
     write_jpeg_atomic,
 )
@@ -125,3 +127,16 @@ def test_write_jpeg_atomic_failure_changes_nothing(dst: Path) -> None:
 
     assert dst.read_bytes() == b"old"
     assert os.listdir(dst.parent) == [dst.name]
+
+
+def test_get_device_of_missing_folder() -> None:
+    """A folder that is not created yet is on the device of its closest parent."""
+    assert get_device("/proc/missing/folder") == os.stat("/proc").st_dev
+
+
+def test_get_mount_point(tmp_path: Path) -> None:
+    """A folder can be on another disk than it looks like, and not be created yet."""
+    (tmp_path / "link").symlink_to("/proc")
+
+    assert get_mount_point(f"{tmp_path}/link/missing/folder") == "/proc"
+    assert get_mount_point("/") == "/"

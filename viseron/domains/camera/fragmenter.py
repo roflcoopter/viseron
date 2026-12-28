@@ -15,19 +15,12 @@ from typing import TYPE_CHECKING, Literal, TypedDict
 
 from apscheduler.jobstores.base import JobLookupError
 
-from viseron.components.storage.const import (
-    COMPONENT as STORAGE_COMPONENT,
-    EVENT_CHECK_TIER,
-    TIER_CATEGORY_RECORDER,
-    TIER_SUBCATEGORY_SEGMENTS,
-    CleanupJobNames,
-)
+from viseron.components.storage.const import COMPONENT as STORAGE_COMPONENT
 from viseron.components.storage.models import FilesMeta
 from viseron.components.storage.queries import get_time_period_fragments
 from viseron.const import CAMERA_SEGMENT_DURATION, TEMP_DIR, VISERON_SIGNAL_SHUTDOWN
 from viseron.domains.camera.const import CONFIG_FFMPEG_LOGLEVEL, CONFIG_RECORDER
 from viseron.domains.camera.fragmenter_process import FragmenterWork
-from viseron.events import EventEmptyData
 from viseron.helpers.child_process_context import get_child_process_context
 from viseron.helpers.child_process_worker import ChildProcessWorker
 from viseron.helpers.logs import LogPipe
@@ -57,9 +50,7 @@ class FragmenterSubProcessWorker(ChildProcessWorker):
         segments_folder: str,
         metadata_callback: Callable[[dict], None],
     ) -> None:
-        self._vis = vis
         self._storage = storage
-        self._camera = camera
         self._worker_event = get_child_process_context().Event()
         self._drained = threading.Event()
         self.on_metadata = metadata_callback
@@ -97,17 +88,7 @@ class FragmenterSubProcessWorker(ChildProcessWorker):
             return
 
         if item.get("error") == "no_space_left":
-            self._vis.dispatch_event(
-                EVENT_CHECK_TIER.format(
-                    camera_identifier=self._camera.identifier,
-                    tier_id=0,
-                    category=TIER_CATEGORY_RECORDER,
-                    subcategory=TIER_SUBCATEGORY_SEGMENTS,
-                ),
-                EventEmptyData(),
-                store=False,
-            )
-            self._storage.cleanup_manager.run_job(CleanupJobNames.ORPHANED_FILES)
+            self._storage.disk_monitor.report_disk_full(item["path"])
             self._storage.temporary_files_meta.pop(item["path"], None)
         else:
             self.on_metadata(item)

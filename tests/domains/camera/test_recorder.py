@@ -8,18 +8,15 @@ import errno
 import os
 import shutil
 import time
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
-from unittest.mock import MagicMock, Mock, call, patch
+from unittest.mock import ANY, MagicMock, Mock, call, patch
 
 import cv2
 import numpy as np
 import pytest
 from sqlalchemy import insert
-from sqlalchemy.orm import Session
 
 from viseron.components.storage.models import Files, Recordings, TriggerTypes
-from viseron.domains.camera import AbstractCamera
 from viseron.domains.camera.const import (
     CONFIG_CREATE_EVENT_CLIP,
     CONFIG_RECORDER,
@@ -42,10 +39,14 @@ from tests.common import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
     from pathlib import Path
     from types import ModuleType
 
+    from sqlalchemy.orm import Session
+
     from viseron import Viseron
+    from viseron.domains.camera import AbstractCamera
 
 DISK_FULL_ERROR = OSError(errno.ENOSPC, "No space left on device")
 
@@ -587,6 +588,9 @@ class TestAbstractRecorder:
         assert recording.clip_path is None
         assert not [path for path in tmp_path.rglob("*") if path.is_file()]
         recorder._logger.error.assert_called_once()  # type: ignore[attr-defined]
+        report = recorder._storage.disk_monitor.report_write_error
+        report.assert_called_once_with(ANY, DISK_FULL_ERROR)
+        assert report.call_args.args[0].startswith(str(event_clips_folder))
 
     def test_thumbnail_is_saved(
         self, tmp_path: Path, recorder: ConcreteTestRecorder
@@ -618,3 +622,6 @@ class TestAbstractRecorder:
         assert path == str(tmp_path / "1.jpg")
         assert not list(tmp_path.iterdir())
         recorder._logger.error.assert_called_once()  # type: ignore[attr-defined]
+        recorder._storage.disk_monitor.report_write_error.assert_called_once_with(
+            path, DISK_FULL_ERROR
+        )

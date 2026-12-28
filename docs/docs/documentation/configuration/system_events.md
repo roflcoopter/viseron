@@ -162,3 +162,26 @@ Example template:
 ```yaml
 payload: "Detected {{ event.face.name }} with confidence {{ event.face.confidence }}"
 ```
+
+### Storage
+
+| Event | Payload fields |
+| --- | --- |
+| `storage/status` | `disk`, `status`, `previous_status`, `message` |
+
+Dispatched when there is a new problem with a disk that has a [storage tier](/components-explorer/components/storage#tiers), and when the problem is solved.
+
+`disk` is the folder that the disk is mounted on.
+
+`status` and `previous_status` have one of the values below.
+
+- `ok`
+- `error`: new files are not being saved, since the disk is full
+
+`message` describes the problem, and is `null` when the status is `ok`.
+
+Example template:
+
+```yaml
+payload: "{{ event.disk }}: {{ event.message or 'There is enough space again' }}"
+```
