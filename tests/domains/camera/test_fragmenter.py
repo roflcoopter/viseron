@@ -13,12 +13,11 @@ import threading
 import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
-from unittest.mock import ANY, MagicMock, Mock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import pytest
 from apscheduler.jobstores.base import JobLookupError
 
-from viseron.components.storage.const import CleanupJobNames
 from viseron.domains.camera import fragmenter
 from viseron.domains.camera.const import MP4BOX_PATH
 from viseron.domains.camera.fragmenter import (
@@ -530,12 +529,11 @@ def test_worker_does_not_stop_on_shutdown_signal() -> None:
 
 
 def test_no_space_left() -> None:
-    """The limits are applied right away, and the metadata of the file is discarded.
+    """The disk is checked, and the metadata of the file is discarded.
 
     The file never appeared in storage, so nothing else removes its metadata.
     """
     path = "/segments/test_camera/1723111140.m4s"
-    vis = MagicMock()
     storage = MagicMock(temporary_files_meta={path: MagicMock()})
     on_metadata = MagicMock()
     with (
@@ -543,22 +541,12 @@ def test_no_space_left() -> None:
         patch("viseron.helpers.child_process_worker.RestartableProcess"),
     ):
         worker = FragmenterSubProcessWorker(
-            vis,
-            storage,
-            MagicMock(identifier="test_camera"),
-            "/tmp/temp",
-            "/segments",
-            on_metadata,
+            MagicMock(), storage, MagicMock(), "/tmp/temp", "/segments", on_metadata
         )
 
     worker.work_output({"error": "no_space_left", "path": path})
 
-    vis.dispatch_event.assert_called_once_with(
-        "check_tier/test_camera/0/recorder/segments", ANY, store=False
-    )
-    storage.cleanup_manager.run_job.assert_called_once_with(
-        CleanupJobNames.ORPHANED_FILES
-    )
+    storage.disk_monitor.report_disk_full.assert_called_once_with(path)
     assert storage.temporary_files_meta == {}
     on_metadata.assert_not_called()
     # The child process waits for this before it continues

@@ -65,6 +65,29 @@ def get_timelapse_path(tier: Tier, camera: AbstractCamera | FailedCamera) -> str
     return os.path.join(tier.path, TIER_SUBCATEGORY_TIMELAPSE, camera.identifier)
 
 
+def get_device(path: str) -> int:
+    """Return the device that path is on.
+
+    A folder that has not been created yet is on the device of its closest parent.
+    """
+    while True:
+        try:
+            return os.stat(path).st_dev
+        except FileNotFoundError:
+            parent = os.path.dirname(path)
+            if parent == path:
+                raise
+            path = parent
+
+
+def get_mount_point(path: str) -> str:
+    """Return the folder that the disk of path is mounted on."""
+    path = os.path.realpath(path)
+    while not os.path.ismount(path):
+        path = os.path.dirname(path)
+    return path
+
+
 def _raise_on_size_mismatch(src: str, dst: str) -> None:
     """Raise if a copy is not complete, soft mounts can truncate without an error."""
     src_size, dst_size = os.path.getsize(src), os.path.getsize(dst)

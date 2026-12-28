@@ -160,6 +160,7 @@ def _write_snapshot(folder: Path, **kwargs: str) -> tuple[str, SimpleNamespace]:
     stub = SimpleNamespace(
         _get_folder=lambda _domain: str(folder),
         _logger=MagicMock(),
+        _storage=MagicMock(),
     )
     path = AbstractCamera.write_snapshot(
         stub,  # type: ignore[arg-type]
@@ -259,6 +260,9 @@ class TestWriteSnapshot:
         assert path == str(tmp_path / "snapshot.jpg")
         assert not list(tmp_path.iterdir())
         camera._logger.error.assert_called_once()
+        camera._storage.disk_monitor.report_write_error.assert_called_once_with(
+            path, error
+        )
 
 
 @pytest.mark.parametrize(

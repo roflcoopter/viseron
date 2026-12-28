@@ -55,6 +55,7 @@ from viseron.components.storage.const import (
     TIMELAPSE_SEGMENT_CACHE_PATH,
     TIMELAPSE_SEGMENT_ENCODER,
 )
+from viseron.components.storage.disk_monitor import DiskMonitor
 from viseron.components.storage.jobs import CleanupManager
 from viseron.components.storage.models import (
     Base,
@@ -97,6 +98,7 @@ if TYPE_CHECKING:
         DataItemDeleteFile,
         DataItemMoveFile,
     )
+    from viseron.components.storage.tier_handler import TierHandler
     from viseron.domain_registry import EventDomainRegisteredData
     from viseron.domains.camera import AbstractCamera
     from viseron.viseron_types import SnapshotDomain
@@ -285,6 +287,8 @@ class Storage:
             vis, config.tier_check_cpu_limit, config.tier_check_workers
         )
 
+        self._disk_monitor = DiskMonitor(vis, self)
+
         self._timelapse_segment_encoder = TimelapseSegmentEncoder(
             TIMELAPSE_SEGMENT_CACHE_PATH
         )
@@ -303,6 +307,11 @@ class Storage:
     def camera_tier_handlers(self):
         """Return camera tier handlers."""
         return self._camera_tier_handlers
+
+    @property
+    def disk_monitor(self) -> DiskMonitor:
+        """Return the monitor of the disks that the tiers are on."""
+        return self._disk_monitor
 
     @property
     def file_batch_size(self) -> int:
@@ -324,6 +333,7 @@ class Storage:
             self._camera_registered,
         )
         self._vis.register_signal_handler(VISERON_SIGNAL_STOPPING, self._shutdown)
+        self._disk_monitor.start()
 
     def _get_alembic_config(self) -> Config:
         base_path = pathlib.Path(__file__).parent.resolve()
@@ -673,6 +683,7 @@ class Storage:
         self._camera_tier_handlers[camera.identifier] = {}
         self.camera_requested_files_count[camera.identifier] = RequestedFilesCount()
 
+        tier_handlers: list[TierHandler] = []
         tier_config = _get_tier_config(self._config, camera)
         for category in TIER_CATEGORIES:
             # Skip timelapse if not configured
@@ -695,9 +706,7 @@ class Storage:
                     else:
                         next_tier = tiers[index + 1]
 
-                    self._camera_tier_handlers[camera.identifier][category][index][
-                        subcategory["subcategory"]
-                    ] = subcategory["tier_handler"](
+                    tier_handler = subcategory["tier_handler"](
                         self._vis,
                         camera,
                         index,
@@ -706,6 +715,11 @@ class Storage:
                         tier,
                         next_tier,
                     )
+                    self._camera_tier_handlers[camera.identifier][category][index][
+                        subcategory["subcategory"]
+                    ] = tier_handler
+                    tier_handlers.append(tier_handler)
+        self._disk_monitor.add_tier_handlers(tier_handlers)
 
     @overload
     def tier_check_worker_send_command(

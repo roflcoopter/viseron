@@ -55,6 +55,7 @@ class CleanupJobNames(Enum):
 EVENT_FILE_CREATED = "file_created/{camera_identifier}/{category}/{subcategory}"
 EVENT_FILE_DELETED = "file_deleted/{camera_identifier}/{category}/{subcategory}"
 EVENT_CHECK_TIER = "check_tier/{camera_identifier}/{tier_id}/{category}/{subcategory}"
+EVENT_STORAGE_STATUS: Final = "storage/status"
 
 # Tier categories
 TIER_CATEGORY_RECORDER: Final = "recorder"

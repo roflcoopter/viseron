@@ -415,6 +415,54 @@ A JSON formatted payload is published to this topic when still image becomes ava
 
 </details>
 
+#### `{base_topic}/binary_sensor/storage_{disk}_problem/state`
+
+Shows if recordings are being lost because a disk is full, see [When the disk is full](/docs/documentation/configuration/recordings#when-the-disk-is-full).
+There is one sensor for each disk that has a storage tier.
+`{disk}` is the folder that the disk is mounted on, for example `segments` or `mnt_nas`. It is `root` for `/`.
+
+<details>
+  <summary>Payloads</summary>
+
+<Tabs>
+<TabItem value="on" label="on" default>
+
+```json
+{
+  "state": "on",
+  "attributes": {
+    "name": "Storage /segments Problem",
+    "domain": "binary_sensor",
+    "disk": "/segments",
+    "status": "error",
+    "message": "Storage is full. New recordings are not being saved.",
+    "suggestion": "Free up space on the disk, or lower the limits of the tiers on it."
+  }
+}
+```
+
+</TabItem>
+<TabItem value="off" label="off" default>
+
+```json
+{
+  "state": "off",
+  "attributes": {
+    "name": "Storage /segments Problem",
+    "domain": "binary_sensor",
+    "disk": "/segments",
+    "status": "ok",
+    "message": null,
+    "suggestion": null
+  }
+}
+```
+
+</TabItem>
+</Tabs>
+
+</details>
+
 ### Toggle topics
 
 #### `{base_topic}/toggle/{camera_identifier}_connection/command`
