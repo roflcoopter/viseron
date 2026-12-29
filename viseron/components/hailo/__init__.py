@@ -15,7 +15,8 @@ from viseron.components.hailo.utils import (
     get_model_size,
     load_labels,
 )
-from viseron.domains import RequireDomain, setup_domain
+from viseron.domains import OptionalDomain, RequireDomain, setup_domain
+from viseron.domains.motion_detector.const import DOMAIN as MOTION_DETECTOR_DOMAIN
 from viseron.domains.object_detector import (
     BASE_CONFIG_SCHEMA as OBJECT_DETECTOR_BASE_CONFIG_SCHEMA,
 )
@@ -116,6 +117,12 @@ def setup_domains(vis: Viseron, config: dict[str, Any]) -> None:
                         domain="camera",
                         identifier=camera_identifier,
                     )
+                ],
+                optional_domains=[
+                    OptionalDomain(
+                        domain=MOTION_DETECTOR_DOMAIN,
+                        identifier=camera_identifier,
+                    ),
                 ],
             )
 
