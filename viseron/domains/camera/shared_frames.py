@@ -35,7 +35,7 @@ PIXEL_FORMATS = {
     },
     PIXEL_FORMAT_NV12: {
         COLOR_MODEL_RGB: {
-            CONVERTER: cv2.COLOR_YUV2RGB_NV21,
+            CONVERTER: cv2.COLOR_YUV2BGR_NV12,
             CHANNELS: 3,
         },
         COLOR_MODEL_GRAY: {

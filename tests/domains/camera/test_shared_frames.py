@@ -6,12 +6,14 @@ import weakref
 from collections import deque
 from typing import TYPE_CHECKING
 
+import cv2
 import numpy as np
 import pytest
 
 from viseron.domains.camera.shared_frames import (
     COLOR_MODEL_GRAY,
     COLOR_MODEL_RGB,
+    PIXEL_FORMAT_NV12,
     PIXEL_FORMAT_YUV420P,
     SharedFrame,
     SharedFrames,
@@ -26,13 +28,16 @@ COLOR_PLANE_HEIGHT = HEIGHT * 3 // 2
 FRAME_BYTES = b"\x00" * (WIDTH * COLOR_PLANE_HEIGHT)
 
 
-def _create_frame() -> SharedFrame:
-    """Return a frame holding FRAME_BYTES."""
+def _create_frame(
+    frame_bytes: bytes = FRAME_BYTES,
+    pixel_format: str = PIXEL_FORMAT_YUV420P,
+) -> SharedFrame:
+    """Return a frame holding the given bytes in the specified pixel format."""
     return SharedFrame(
-        FRAME_BYTES,
+        frame_bytes,
         WIDTH,
         COLOR_PLANE_HEIGHT,
-        PIXEL_FORMAT_YUV420P,
+        pixel_format,
         (WIDTH, HEIGHT),
         "test_camera_identifier",
     )
@@ -98,6 +103,20 @@ class TestColorConvert:
     ) -> None:
         """A frame is converted to the requested color model."""
         assert shared_frame.color_convert(color_model).shape == expected_shape
+
+    @pytest.mark.parametrize("pixel_format", [PIXEL_FORMAT_NV12, PIXEL_FORMAT_YUV420P])
+    def test_color_convert_preserves_bgr(self, pixel_format: str) -> None:
+        """Both pixel formats preserve the original colors in BGR order."""
+        bgr = np.full((HEIGHT, WIDTH, 3), (0, 128, 255), dtype=np.uint8)
+        yuv = cv2.cvtColor(bgr, cv2.COLOR_BGR2YUV_I420)
+        if pixel_format == PIXEL_FORMAT_NV12:
+            u, v = np.split(yuv[HEIGHT:].ravel(), 2)
+            yuv[HEIGHT:] = np.column_stack((u, v)).reshape(-1, WIDTH)
+        shared_frame = _create_frame(yuv.tobytes(), pixel_format)
+
+        converted = shared_frame.color_convert(COLOR_MODEL_RGB)
+
+        np.testing.assert_allclose(converted, bgr, atol=2)
 
     def test_color_convert_is_cached(self, shared_frame: SharedFrame) -> None:
         """A frame is only converted once per color model."""
