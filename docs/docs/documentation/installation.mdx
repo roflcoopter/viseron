@@ -435,6 +435,13 @@ To use it, add `-v /dev/bus/usb:/dev/bus/usb --privileged` to your docker comman
 
 :::
 
+:::tip NPU
+
+VeriSilicon NPU support is included in the `aarch64` container.<br />
+To use it, add `--device /dev/dri` to your docker command and configure the [`teflon` component](/components-explorer/components/teflon).
+
+:::
+
 ## Running Behind a Reverse Proxy
 
 You can run Viseron behind a reverse proxy (like Nginx, Traefik, Caddy, etc.) and you can also use a subpath (e.g., `https://yourdomain.com/viseron/`).

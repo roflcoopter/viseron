@@ -28,6 +28,7 @@ if TYPE_CHECKING:
     from viseron.components.storage import Storage
     from viseron.components.storage.timelapse_render import TimelapseRenderManager
     from viseron.components.storage.timelapse_segments import TimelapseSegmentEncoder
+    from viseron.components.teflon import TeflonDetector
     from viseron.components.telegram.telegram_types import TelegramViseronData
     from viseron.components.webhook import Webhook
     from viseron.components.webserver import Webserver
@@ -77,6 +78,7 @@ class ViseronData(TypedDict, total=False):
     mqtt: MQTT
     nvr: dict[str, NVR]
     onvif: ONVIF
+    teflon: dict[Literal["object_detector"], TeflonDetector]
     telegram: TelegramViseronData
     webhook: Webhook
 

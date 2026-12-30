@@ -24,6 +24,7 @@ Viserons features include, but not limited to the following:
 - Object detection via:
   - YOLOv3, YOLOv4 and YOLOv7 Darknet using OpenCV
   - Tensorflow via [Google Coral EdgeTPU](https://coral.ai/)
+  - Tensorflow on VeriSilicon NPUs via [Mesa Teflon](https://model-citizen.ai/getting-started/teflon/)
   - [CodeProject.AI](https://www.codeproject.com/AI/index.aspx)
 - Motion detection
 - Face recognition via:
