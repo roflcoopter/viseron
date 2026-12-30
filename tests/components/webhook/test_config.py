@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 
 from viseron.components.webhook import CONFIG_SCHEMA
+from viseron.components.webhook.config import HookConfig
 from viseron.helpers.config_validation import ConfigValidationError, validate_config
 
 REQUIRED = {"trigger": {"event": "camera_one/motion_detected"}, "url": "http://x"}
@@ -95,6 +96,14 @@ def test_method_is_lowercased() -> None:
     """The method is accepted in any case and stored in lower case."""
     validated = validate_config(CONFIG_SCHEMA, hook(method="POST"))
     assert validated.webhook["cool_hook"].method == "post"
+
+
+def test_hook_declares_the_keys_that_go_together() -> None:
+    """The docs mark username and password as given together."""
+    assert HookConfig.model_json_schema()["dependentRequired"] == {
+        "username": ["password"],
+        "password": ["username"],
+    }
 
 
 def test_authentication_error_message() -> None:

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import ConfigDict, Field, SecretStr, model_validator
 from pydantic_core import PydanticCustomError
 
 from viseron.helpers.config_model import ComponentRoot, ConfigModel, MapKey
@@ -58,6 +58,15 @@ class TriggerConfig(ConfigModel):
 
 class HookConfig(ConfigModel):
     """Config of a hook."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "dependentRequired": {
+                "username": ["password"],
+                "password": ["username"],
+            }
+        }
+    )
 
     trigger: TriggerConfig = Field(description=DESC_TRIGGER)
     url: Jinja2Template | None = Field(description=DESC_URL)
