@@ -563,6 +563,7 @@ services:
         NODE_VERSION: "$NODE_VERSION"
         GPAC_IMAGE: roflcoopter/aarch64-gpac:${GPAC_VERSION}-${UBUNTU_VERSION}
         HAILO_IMAGE: roflcoopter/aarch64-hailo:${HAILO_VERSION}-${UBUNTU_VERSION}
+        EXTRA_APT_PACKAGES: "mesa-teflon-delegate"
         GO2RTC_VERSION: "$GO2RTC_VERSION"
       cache_from:
         - roflcoopter/aarch64-viseron:dev

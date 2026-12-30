@@ -25,6 +25,11 @@ from viseron.components.hailo.const import (
     CONFIG_LABEL_PATH as HAILO_CONFIG_LABEL_PATH,
     DEFAULT_LABEL_PATH as HAILO_LABEL_PATH,
 )
+from viseron.components.teflon.const import (
+    COMPONENT as TEFLON_COMPONENT,
+    CONFIG_LABEL_PATH as TEFLON_CONFIG_LABEL_PATH,
+    DEFAULT_LABEL_PATH as TEFLON_LABEL_PATH,
+)
 from viseron.components.yolo.const import (
     COMPONENT as YOLO_COMPONENT,
     CONFIG_MODEL_PATH as YOLO_CONFIG_MODEL_PATH,
@@ -137,6 +142,12 @@ def get_available_labels(
         label_path = DEFAULT_CLASSIFIER_LABEL_PATH
         if domain_config and EDGETPU_CONFIG_LABEL_PATH in domain_config:
             label_path = domain_config[EDGETPU_CONFIG_LABEL_PATH]
+        return _load_labels_from_file(label_path)
+
+    if component_name == TEFLON_COMPONENT:
+        label_path = TEFLON_LABEL_PATH
+        if domain_config and TEFLON_CONFIG_LABEL_PATH in domain_config:
+            label_path = domain_config[TEFLON_CONFIG_LABEL_PATH]
         return _load_labels_from_file(label_path)
 
     if component_name == CODEPROJECTAI_COMPONENT:

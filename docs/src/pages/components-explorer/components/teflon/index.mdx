@@ -1,0 +1,140 @@
+import TabItem from "@theme/TabItem";
+import Tabs from "@theme/Tabs";
+
+import ComponentConfiguration from "@site/src/pages/components-explorer/_components/ComponentConfiguration";
+import ComponentHeader from "@site/src/pages/components-explorer/_components/ComponentHeader";
+import ComponentTroubleshooting from "@site/src/pages/components-explorer/_components/ComponentTroubleshooting/index.mdx";
+
+import ObjectDetector from "@site/src/pages/components-explorer/_domains/object_detector/index.mdx";
+
+import ComponentMetadata from "./_meta";
+import config from "./config.json";
+
+<ComponentHeader meta={ComponentMetadata} />
+
+The `teflon` component runs object detection on NPUs supported by open source drivers in Linux and Mesa.
+It uses [Teflon](https://model-citizen.ai/getting-started/teflon/) to run Tensorflow Lite models on these NPUs.
+
+:::info
+
+The `teflon` component is only available for the `aarch64` architecture.
+
+:::
+
+## Configuration
+
+<details>
+  <summary>Configuration example</summary>
+
+```yaml title="/config/config.yaml"
+teflon:
+  object_detector:
+    cameras:
+      camera_one:
+        fps: 1
+        labels:
+          - label: person
+            confidence: 0.8
+          - label: cat
+            confidence: 0.8
+      camera_two:
+        fps: 1
+        scan_on_motion_only: false
+        labels:
+          - label: dog
+            confidence: 0.8
+            trigger_event_recording: false
+```
+
+</details>
+
+<ComponentConfiguration meta={ComponentMetadata} config={config} />
+
+## Supported NPUs
+
+Consult the [Model Citizen supported hardware list](https://model-citizen.ai/getting-started/integration/#supported-hardware) for supported hardware. Note that the Teflon version included in the container only supports `etnaviv` NPUs at present.
+
+You must be running the mainline Linux kernel with the regular open source `etnaviv` driver (kernels that use the vendor `galcore` driver do not work).
+
+## Mounting the device
+
+To allow the Viseron container to access the NPU, you need to mount it when starting the container.
+
+<Tabs groupId="docker-type">
+<TabItem value="docker" label="Docker">
+
+```shell
+docker run --rm \
+  -v {segments path}:/segments \
+  -v {snapshots path}:/snapshots \
+  -v {thumbnails path}:/thumbnails \
+  -v {event clips path}:/event_clips \
+  -v {timelapse path}:/timelapse \
+  -v {config path}:/config \
+  -v /etc/localtime:/etc/localtime:ro \
+  -p 8888:8888 \
+  --name viseron \
+  --shm-size=1024mb \
+// highlight-start
+  --device /dev/dri \
+// highlight-end
+  roflcoopter/viseron:latest
+```
+
+</TabItem>
+<TabItem value="docker-compose" label="Docker-Compose">
+
+```yaml
+services:
+  viseron:
+    image: roflcoopter/viseron:latest
+    container_name: viseron
+    shm_size: "1024mb"
+    volumes:
+      - {segments path}:/segments
+      - {snapshots path}:/snapshots
+      - {thumbnails path}:/thumbnails
+      - {event clips path}:/event_clips
+      - {timelapse path}:/timelapse
+      - {config path}:/config
+      - /etc/localtime:/etc/localtime:ro
+    ports:
+      - 8888:8888
+    // highlight-start
+    devices:
+      - /dev/dri
+    // highlight-end
+
+```
+
+</TabItem>
+</Tabs>
+
+<ObjectDetector
+  meta={ComponentMetadata}
+  labelPath="/detectors/models/edgetpu/labels.txt"
+/>
+
+:::info
+
+The model is compiled for the NPU each time Viseron starts. This may take around a minute, and no objects are detected until it is done. Newer versions of Mesa will reduce this delay to just a few seconds.
+
+:::
+
+### Pre-trained models
+
+The included models are placed inside the `/detectors/models/edgetpu` folder, shared with the [`edgetpu` component](/components-explorer/components/edgetpu).
+
+These models work with Teflon:
+
+- SSDLite MobileDet, `mobiledet_cpu_model.tflite`
+- SSD MobileNet V2, `cpu_model.tflite`
+
+The default model is SSDLite MobileDet because it features higher precision, with a slightly higher latency.
+
+The included EfficientDet-Lite3 model does not work, because its weights are quantized per-channel.
+
+More object detector models can be found on the [coral.ai website](https://coral.ai/models/object-detection/).
+Use the CPU version of a model, not the one compiled for the EdgeTPU, and make sure its weights are quantized per-tensor.
+
+<ComponentTroubleshooting meta={ComponentMetadata} />
