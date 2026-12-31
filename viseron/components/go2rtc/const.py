@@ -1,10 +1,12 @@
 """go2rtc constants."""
 
+import os
 from typing import Final
 
 COMPONENT: Final = "go2rtc"
 
-GO2RTC_CONFIG = "/tmp/go2rtc.yaml"
+ENV_GO2RTC_CONFIG: Final = "VISERON_GO2RTC_CONFIG"
+GO2RTC_CONFIG = os.getenv(ENV_GO2RTC_CONFIG, "/tmp/go2rtc.yaml")
 
 # CONFIG_SCHEMA constants
 DESC_COMPONENT = (

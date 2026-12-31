@@ -9,9 +9,13 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from viseron.components.gstreamer.const import CONFIG_GSTREAMER_LOGLEVEL
+from viseron.components.gstreamer.const import (
+    CONFIG_GSTREAMER_LOGLEVEL,
+    ENV_GSTREAMER_PATH,
+)
 from viseron.components.gstreamer.gst_process import gst_logger_names
 from viseron.components.gstreamer.stream import RestartableProcess, Stream
+from viseron.const import ENV_BIN_DIR
 from viseron.helpers.logs import (
     refresh_child_log_levels,
     unregister_child_log_levels,
@@ -86,3 +90,25 @@ def test_close_pipe_unregisters_the_child_log_levels(stream) -> None:
         )
         is False
     )
+
+
+@pytest.mark.parametrize(
+    ("bin_dir", "expected_dest"),
+    [
+        (None, "/home/abc/bin/gstreamer_cam"),
+        ("/custom/bin", "/custom/bin/gstreamer_cam"),
+    ],
+)
+def test_create_symlink(
+    monkeypatch: pytest.MonkeyPatch, bin_dir: str | None, expected_dest: str
+) -> None:
+    """GStreamer alias symlink uses default bin dir or VISERON_BIN_DIR."""
+    monkeypatch.setenv(ENV_GSTREAMER_PATH, "/usr/bin/gst-launch-1.0")
+    if bin_dir is None:
+        monkeypatch.delenv(ENV_BIN_DIR, raising=False)
+    else:
+        monkeypatch.setenv(ENV_BIN_DIR, bin_dir)
+
+    with patch("viseron.components.gstreamer.stream.os.symlink") as mock_symlink:
+        Stream.create_symlink("gstreamer_cam")
+        mock_symlink.assert_called_once_with("/usr/bin/gst-launch-1.0", expected_dest)

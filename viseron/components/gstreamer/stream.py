@@ -9,6 +9,8 @@ from typing import TYPE_CHECKING, Any
 
 from viseron.components.ffmpeg.stream import FFprobe, Stream as FFmpegStream
 from viseron.const import (
+    DEFAULT_BIN_DIR,
+    ENV_BIN_DIR,
     ENV_CUDA_SUPPORTED,
     ENV_JETSON_NANO,
     ENV_RASPBERRYPI3,
@@ -125,8 +127,9 @@ class Stream(FFmpegStream):
         if not path:
             raise RuntimeError("GStreamer path not set")
 
+        bin_dir = os.getenv(ENV_BIN_DIR, DEFAULT_BIN_DIR)
         try:
-            os.symlink(path, f"/home/abc/bin/{alias}")
+            os.symlink(path, os.path.join(bin_dir, alias))
         except FileExistsError:
             pass
 
