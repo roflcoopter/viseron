@@ -590,8 +590,8 @@ class PTZ:
             max_tilt = self._config.get(CONFIG_PTZ_MAX_TILT)
 
             # Decide which direction to start swinging based on distance to limits
-            distance_to_min = initial_pan - min_pan if min_pan else 0
-            distance_to_max = max_pan - initial_pan if max_pan else 0
+            distance_to_min = initial_pan - min_pan if min_pan is not None else 0
+            distance_to_max = max_pan - initial_pan if max_pan is not None else 0
             left = distance_to_min > distance_to_max
 
             # Swing back and forth until stopped
