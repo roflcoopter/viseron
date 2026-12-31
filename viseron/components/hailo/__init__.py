@@ -45,7 +45,7 @@ from .const import (
     DESC_MULTI_PROCESS_SERVICE,
     DESC_OBJECT_DETECTOR,
 )
-from .hailo_process import Hailo8Work
+from .hailo_process import HAS_HAILO_PLATFORM, Hailo8Work
 
 if TYPE_CHECKING:
     import numpy as np
@@ -95,6 +95,8 @@ CONFIG_SCHEMA = vol.Schema(
 
 def setup(vis: Viseron, _config: dict[str, Any]) -> bool:
     """Set up hailo component."""
+    if not HAS_HAILO_PLATFORM:
+        raise ModuleNotFoundError("No module named 'hailo_platform'")
     vis.data[COMPONENT] = {}
     return True
 

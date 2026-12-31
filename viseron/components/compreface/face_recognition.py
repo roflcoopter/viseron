@@ -8,7 +8,13 @@ import threading
 from typing import TYPE_CHECKING, Any
 
 import cv2
-from compreface import CompreFace
+
+try:
+    from compreface import CompreFace
+
+    HAS_COMPREFACE = True
+except ModuleNotFoundError:
+    HAS_COMPREFACE = False
 
 from viseron.domains.face_recognition import AbstractFaceRecognition
 from viseron.domains.face_recognition.binary_sensor import FaceDetectionBinarySensor
@@ -47,6 +53,8 @@ SETUP_LOCK = threading.Lock()
 
 def setup(vis: Viseron, config: dict[str, Any], identifier: str) -> bool:
     """Set up the CompreFace face_recognition domain."""
+    if not HAS_COMPREFACE:
+        raise ModuleNotFoundError("No module named 'compreface'")
     with SETUP_LOCK:
         if not vis.data[COMPONENT].get(CONFIG_FACE_RECOGNITION, None):
             vis.data[COMPONENT][CONFIG_FACE_RECOGNITION] = CompreFaceService(config)
