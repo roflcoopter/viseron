@@ -62,11 +62,15 @@ class Go2RTC:
         try:
             response = requests.get("http://localhost:1984/api/streams", timeout=5)
             response.raise_for_status()
-        except requests.exceptions.ConnectionError:
+            cameras = response.json()
+        except requests.exceptions.RequestException:
+            # ConnectionError, HTTPError (raise_for_status), ReadTimeout and the
+            # JSONDecodeError of response.json() above all mean "go2rtc is not
+            # answering properly right now": the callers (cameras API,
+            # AbstractCamera.as_dict) must not turn that into a server error.
             LOGGER.exception("Failed to fetch cameras from go2rtc")
             return []
 
-        cameras = response.json()
         return list(cameras)
 
     def restart(self) -> None:
@@ -74,7 +78,7 @@ class Go2RTC:
         LOGGER.debug("Restarting go2rtc")
         try:
             response = requests.post("http://localhost:1984/api/restart", timeout=5)
-        except requests.exceptions.ConnectionError:
+        except requests.exceptions.RequestException:
             LOGGER.exception("Failed to restart go2rtc")
             return
 
