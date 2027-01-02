@@ -206,6 +206,13 @@ def _setup_single_domain(vis: Viseron, entry: DomainEntry, tries: int = 1) -> bo
 
     if entry.state != DomainState.RETRYING:
         registry.set_state(entry.domain, entry.identifier, DomainState.LOADING)
+        # cancel_all_retries latches this flag on every registry entry, including ones that
+        # are not retrying, and reload_config calls it on every reload. Clear it here so a
+        # stale flag from before this setup attempt does not abort the DomainNotReady retry
+        # below. A genuinely cancelled retry has already exited by the time a new setup is
+        # scheduled (reload waits on all setup futures first); shutdown is still honoured
+        # through shutdown_event.
+        entry.cancel_event.clear()
 
     # Wait for dependencies
     if not _wait_for_dependencies(vis, entry):

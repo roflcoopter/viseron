@@ -457,7 +457,10 @@ class DomainRegistry:
                 for entry in domain_entries.values():
                     if entry.state == DomainState.RETRYING:
                         cancelled.append(entry)
-                    entry.cancel_event.set()
+                        # Only latch domains that are actually blocked in a retry wait:
+                        # nothing ever clears the event, so setting it on pending entries
+                        # would disable their DomainNotReady retry after this reload.
+                        entry.cancel_event.set()
                     if entry.setup_future:
                         futures.append(entry.setup_future)
         wait(futures)
