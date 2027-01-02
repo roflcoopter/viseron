@@ -9,6 +9,8 @@ import time
 from typing import TYPE_CHECKING
 from unittest.mock import MagicMock, patch
 
+import pytest
+
 from viseron import __main__ as viseron_main
 
 if TYPE_CHECKING:
@@ -155,3 +157,72 @@ class TestMainSighupWiring:
 
         assert reload_call_count["n"] == 1
         assert "already in progress" in caplog.text
+
+
+class TestMainMultiprocessingStartMethod:
+    """Tests for multiprocessing start method initialization in main()."""
+
+    @pytest.mark.parametrize(
+        ("available_methods", "current_method", "expected_set_call"),
+        [
+            pytest.param(
+                ["fork", "forkserver", "spawn"],
+                None,
+                "fork",
+                id="sets_fork_when_unset",
+            ),
+            pytest.param(
+                ["fork", "forkserver", "spawn"],
+                "spawn",
+                None,
+                id="preserves_existing_start_method",
+            ),
+            pytest.param(
+                ["spawn"],
+                None,
+                None,
+                id="skips_when_fork_unavailable",
+            ),
+        ],
+    )
+    def test_start_method_initialization(
+        self,
+        available_methods: list[str],
+        current_method: str | None,
+        expected_set_call: str | None,
+    ) -> None:
+        """Set fork as default start method only when supported and unset."""
+        mock_vis = _make_viseron_mock()
+        mock_vis.shutdown_event.set()
+
+        with (
+            patch.object(viseron_main, "Viseron", return_value=mock_vis),
+            patch.object(viseron_main, "enable_logging"),
+            patch.object(viseron_main, "kill_zombie_processes"),
+            patch.object(viseron_main, "setup_viseron"),
+            patch.object(viseron_main, "NamedTimer"),
+            patch("signal.signal"),
+            patch("os.kill"),
+            patch.object(
+                viseron_main.mp,
+                "get_all_start_methods",
+                return_value=available_methods,
+            ),
+            patch.object(
+                viseron_main.mp,
+                "get_start_method",
+                return_value=current_method,
+            ) as mock_get_start_method,
+            patch.object(viseron_main.mp, "set_start_method") as mock_set_start_method,
+        ):
+            assert viseron_main.main() == 0
+
+        if "fork" in available_methods:
+            mock_get_start_method.assert_called_once_with(allow_none=True)
+        else:
+            mock_get_start_method.assert_not_called()
+
+        if expected_set_call is not None:
+            mock_set_start_method.assert_called_once_with(expected_set_call)
+        else:
+            mock_set_start_method.assert_not_called()
