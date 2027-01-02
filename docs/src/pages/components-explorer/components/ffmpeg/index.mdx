@@ -119,11 +119,45 @@ ffmpeg -hide_banner -loglevel error -avoid_negative_ts make_zero -fflags nobuffe
 ```
 
 </TabItem>
+<TabItem value="rpi4" label="RPi4">
+
+For RPi4 in the <b>roflcoopter/viseron</b> (<b>roflcoopter/aarch64-viseron</b>) image:
+
+```
+ffmpeg -hide_banner -loglevel error -avoid_negative_ts make_zero -fflags +nobuffer+genpts+discardcorrupt -flags low_delay -strict experimental -err_detect ignore_err -use_wallclock_as_timestamps 1 -vsync 0 -timeout 5000000 -c:v h264_v4l2m2m -rtsp_transport tcp -i rtsp://{username}:{password}@{host}:{port}{path} -f rawvideo -pix_fmt nv12 pipe:1
+```
+
+Make sure `/dev/video10`, `/dev/video11`, and `/dev/video12` are passed through to the container via Docker Compose's `devices` list (or matching `--device` flags), as shown in the [Raspberry Pi 4 installation example](/docs/documentation/installation#running-viseron) under **On a RaspberryPi 4**.
+
+</TabItem>
 </Tabs>
 
 </details>
 
 This means that you do **not** have to set `hwaccel_args` _unless_ you have a specific need to change the default command (say you need to change `h264_cuvid` to `hevc_cuvid`)
+
+### Verifying H.264 hardware decoding on Raspberry Pi 4
+
+On a Raspberry Pi 4, H.264 has two distinct meanings in your setup:
+
+- **Stream codec**: the H.264 video stream sent by your camera.
+- **Viseron `codec` setting**: the FFmpeg video decoder passed with `-c:v`.
+
+For an H.264 RTSP or RTMP stream on a detected Raspberry Pi 4, leave `codec` unset (omit it from your camera config) so Viseron automatically maps the H.264 stream to the `h264_v4l2m2m` V4L2 hardware decoder.
+Setting `codec: h264` explicitly bypasses that mapping and selects FFmpeg's software H.264 decoder instead.
+VA-API environment variables (such as `LIBVA_DRIVER_NAME`) are unnecessary because this Raspberry Pi 4 hardware decoding path uses V4L2 rather than VA-API.
+
+To verify that hardware decoding is active while the camera is streaming, inspect the container's running processes from the host:
+
+```shell
+docker top viseron -eo pid,args
+```
+
+Find the camera's FFmpeg frame-decoding process (for example, `ffmpeg_<camera_identifier>`, outputting raw frames to `pipe:1`) and look for `-c:v h264_v4l2m2m` **before** `-i`:
+
+- Seeing `-c:v h264_v4l2m2m` **before** `-i` confirms decoder selection (any `-c:v` flag after `-i` applies to output recording, not input decoding).
+- Continued frame delivery from that running process confirms FFmpeg opened the V4L2 device and is decoding frames in hardware.
+- If the process exits, check the camera's FFmpeg startup errors in the Viseron logs and verify that `/dev/video10`, `/dev/video11`, and `/dev/video12` are mapped as shown in the [Raspberry Pi 4 installation example](/docs/documentation/installation#running-viseron).
 
 ### Custom FFmpeg decoder command
 
