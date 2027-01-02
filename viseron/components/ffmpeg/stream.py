@@ -192,7 +192,16 @@ class Stream:
     @property
     def output_args(self) -> list:
         """Return FFmpeg output args."""
+        # Jetson Nano still builds FFmpeg 4.2.2, where -fps_mode (added in 5.1)
+        # does not exist yet. All other targets use FFmpeg >= 5.1 (8.1 in Docker,
+        # 9.0+ on rolling distros where deprecated -vsync was removed).
+        fps_sync_args = (
+            ["-vsync", "0"]
+            if os.getenv(ENV_JETSON_NANO) == "true"
+            else ["-fps_mode", "passthrough"]
+        )
         return [
+            *fps_sync_args,
             "-f",
             "rawvideo",
             "-pix_fmt",
